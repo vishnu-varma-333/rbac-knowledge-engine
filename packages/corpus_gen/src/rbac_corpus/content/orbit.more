@@ -1,0 +1,498 @@
++++ orbit/orbit-welcome
+## What we build
+Build, deploy and run code at the edge. The three systems you will touch are the scheduler, the runner fleet and the router.
+~~~
+## First week
+| Day | Task |
+|---|---|
+| 1 | deploy the template |
+| 2 | read the incident process |
+| 3 | pair on a support ticket |
+
+```sh
+orbctl login
+orbctl init hello-edge && cd hello-edge
+orbctl logs --follow
+```
++++ orbit/orbit-style
+## Scope
+All repositories in the monorepo.
+~~~
+## Error handling
+```rust
+let digest = cache.lookup(&key).await.map_err(EdgeError::Cache)?;
+```
+Return typed errors and map them to user-facing codes at one place, the API layer.
+
+| Language | Test runner |
+|---|---|
+| Rust | cargo nextest |
+| TypeScript | vitest |
++++ orbit/orbit-release-notes
+## Audience
+Customers deciding whether to upgrade today.
+~~~
+## Template
+```markdown
+# 2.14.0
+### Breaking
+### Added
+### Fixed
+```
+
+## Deprecations
+A removed flag is announced two releases ahead and prints a warning until then.
++++ orbit/orbit-incidents-101
+## Why
+A shared process so that the second person to arrive can help immediately.
+~~~
+## Severity levels
+| Level | Meaning | Update interval |
+|---|---|---|
+| SEV1 | builds cannot start | 20 minutes |
+| SEV2 | degraded deploys | 60 minutes |
+| SEV3 | single customer | next working day |
+
+## Timeline entries
+Record what you saw and what you changed, with times. Guesses are welcome if labelled as guesses.
++++ orbit/orbit-devloop
+## Purpose
+Run a project on your laptop with the same runtime as production.
+~~~
+## Example
+```sh
+orbctl emulate --watch
+curl -i localhost:8787/healthz
+```
+
+| Feature | Local | Production |
+|---|---|---|
+| key value store | in memory | replicated |
+| scheduled triggers | manual | automatic |
++++ orbit/rfc-007
+## Context
+The beta had one queue and a handful of users, and arrival order felt fair enough.
+~~~
+## Implementation sketch
+```sql
+SELECT id FROM builds WHERE state = 'queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED;
+```
+
+## Alternatives at the time
+A broker with priority queues was deferred as premature.
++++ orbit/rfc-031
+## Context
+One customer pushing a hundred commits could delay everyone else by half an hour.
+~~~
+## Weights
+| Plan | Weight |
+|---|---|
+| free | 1 |
+| team | 4 |
+| enterprise | 10 |
+
+## Alternatives rejected
+Strict priority by plan would starve free users completely. Per-customer dedicated hosts sat idle most of the day.
++++ orbit/rfc-042
+## Context
+Most builds repeat work already done an hour earlier, and dependency installation dominated build time.
+~~~
+## Example
+```sh
+orbctl build --explain-cache
+# miss: toolchain changed rust-1.82 -> rust-1.83
+```
+
+## Alternatives rejected
+Keying on the commit hash almost never hits. Keying on file timestamps gave wrong results after a fresh checkout.
++++ orbit/rfc-044
+## Context
+Customer code shares hosts, so limits are a safety property and not only a billing one.
+~~~
+## Errors
+| Code | Cause |
+|---|---|
+| ERR_ISOLATE_CPU_EXCEEDED | CPU budget spent |
+| ERR_ISOLATE_MEMORY_EXCEEDED | memory cap hit |
+
+These concern running requests at the edge. A build machine running out of memory is a different failure with a different code.
++++ orbit/rfc-049
+## Context
+Customers asked how they could know that the artifact running is the one their pipeline produced.
+~~~
+## Verification command
+```sh
+cosign verify-blob --bundle artifact.sigstore artifact.tar.zst
+```
+
+## Alternatives rejected
+Long-lived signing keys need storage, rotation and a plan for theft.
++++ orbit/rfc-053
+## Context
+Users watched a spinner for minutes because logs were uploaded only when a build ended.
+~~~
+## Protocol
+```http
+POST /ingest/{build_id} HTTP/2
+Content-Type: application/x-ndjson
+```
+
+## Alternatives rejected
+Writing straight to object storage gives no live view.
++++ orbit/rfc-058
+## Context
+DNS-based steering reacted slowly and sent users of large resolvers to the wrong continent.
+~~~
+## Stages
+| Stage | Share of locations | Hold |
+|---|---|---|
+| canary | 3 locations | 15 minutes |
+| wave | 25 percent | 15 minutes |
+| global | 100 percent | none |
+
+## Alternatives rejected
+Latency-based DNS keeps the resolver problem.
++++ orbit/orbit-adr-002
+## Options considered
+| Option | Isolation | Boot time |
+|---|---|---|
+| containers | shared kernel | under 100 ms |
+| user-space kernel | stronger | about 150 ms |
+| microVM | own kernel | a few hundred ms |
+~~~
+## Operational notes
+```json
+{"vcpu_count": 4, "mem_size_mib": 8192}
+```
+Guest images are read only and every build gets a fresh writable layer.
++++ orbit/orbit-adr-005
+## Options considered
+A central database added a round trip from every location. A replicated key value store could not express the joins customers wanted.
+~~~
+## Reading your own writes
+```ts
+const tx = await db.write(sql);
+await db.waitFor(tx.position, { timeoutMs: 500 });
+```
+Without the wait a read just after a write may return the old row.
++++ orbit/orbit-adr-008
+## Options considered
+Versioned internal packages across repositories meant a type change took four pull requests and a day.
+~~~
+## Pipeline
+```json
+{"tasks": {"build": {"dependsOn": ["^build"], "outputs": ["dist/**"]}}}
+```
+This cache serves our own repository. The build cache that customers use is a separate product with its own design.
++++ orbit/orbit-api-deploys
+## Example
+```sh
+curl -X POST https://api.orbit.example/v1/deployments \
+  -d project=hello-edge -d artifact_digest=blake3:9f2c -d channel=production
+```
+~~~
+## Errors
+| Code | Meaning |
+|---|---|
+| ERR_DEPLOY_QUOTA | daily limit reached |
+| ERR_DEPLOY_CONFLICT | another rollout in progress |
+| ERR_UNSIGNED_ARTIFACT | signature missing |
++++ orbit/orbit-api-tokens
+## Example
+```sh
+curl -X POST /v1/tokens -d '{"scopes": ["logs:read"], "ttl": "1h"}'
+```
+~~~
+## Errors
+`ERR_TOKEN_EXPIRED` and `ERR_TOKEN_SCOPE` are returned separately so that a client knows whether to renew or to ask for more access.
+
+| Token kind | Default life |
+|---|---|
+| personal | 30 days |
+| pipeline | one job |
++++ orbit/orbit-api-logs
+## Scope
+Application and build logs of your own projects.
+~~~
+## Example
+```sh
+curl '/v1/logs?project=hello-edge&since=15m&level=error'
+```
+
+| Parameter | Default |
+|---|---|
+| since | 1h |
+| level | info |
++++ orbit/orbit-adr-011
+## Options considered
+Tuning the garbage collector moved the pauses around without removing them.
+~~~
+## Migration
+```text
+week 1  shadow traffic
+week 2  one location
+week 4  all locations
+```
+The old router stayed deployable for one month.
++++ orbit/orbit-runbook-runner-oom
+## Scope
+Build machines. Request-time memory errors at the edge are a different code.
+~~~
+## Diagnosis commands
+```sh
+orbctl build show "$BUILD_ID" --resources
+dmesg -T | grep -i 'killed process'
+```
+
+| memory_class | Memory |
+|---|---|
+| standard | 8 GB |
+| large | 16 GB |
+| xlarge | 32 GB |
+
+## Verification
+The rebuild succeeds and peak usage is recorded below 85 percent.
++++ orbit/orbit-runbook-queue-stall
+## Scope
+Queued builds that are not starting. Slow builds that did start are a runner problem.
+~~~
+## Diagnosis commands
+```sh
+orbctl sched status
+etcdctl get --prefix /orbit/leases/ --keys-only | wc -l
+```
+
+## Verification
+The oldest queued age drops under 60 seconds.
+
+## Escalation
+Page the control plane lead if a second step-down is needed within an hour.
++++ orbit/orbit-runbook-cert
+## Scope
+Certificates for customer domains.
+~~~
+## Diagnosis commands
+```sh
+dig CNAME www.customer.example +short
+orbctl domains status www.customer.example
+```
+
+## Verification
+The status shows `issued` and an expiry about 90 days ahead.
+
+## Escalation
+Open a provider case when several unrelated domains fail at once.
++++ orbit/orbit-runbook-cache-storm
+## Scope
+Sudden fleet-wide misses. One project missing is usually its own lockfile.
+~~~
+## Diagnosis commands
+```sh
+orbctl cache stats --window 1h
+orbctl build --explain-cache
+```
+
+## Verification
+The hit ratio recovers above 70 percent.
++++ orbit/orbit-runbook-logrelay
+## Scope
+Delay in the live log view.
+~~~
+## Diagnosis commands
+```sh
+kubectl -n logs get deploy logrelay
+orbctl runners buffers --sort size
+```
+
+## Verification
+Delay under 5 seconds for fresh lines.
+
+## Escalation
+If runner disks pass 80 percent full, involve the fleet owner.
++++ orbit/orbit-runbook-origin
+## Scope
+Errors from the storage provider behind the artifact store.
+~~~
+## Diagnosis commands
+```sh
+orbctl storage errors --last 15m
+orbctl flags get coalesce_origin_fetch
+```
+
+## Verification
+5xx rate under 0.1 percent for ten minutes.
++++ orbit/orbit-runbook-bgp
+## Scope
+Removing one location from routing. It does not drain running builds.
+~~~
+## Checks before withdrawing
+```sh
+orbctl pop list --status
+orbctl pop capacity --neighbours <code>
+```
+
+| Neighbour load | Action |
+|---|---|
+| under 60 percent | withdraw |
+| over 60 percent | shed first |
+
+## Escalation
+Never withdraw two locations on one continent without the incident lead.
+?d orbit-newhire | Checks before withdrawing | under 60 percent | How loaded may neighbouring locations be before we pull one out of routing?
++++ orbit/orbit-runbook-db
+## Scope
+The replicated SQLite service. The control plane database is managed by the provider.
+~~~
+## Diagnosis commands
+```sh
+consul kv get litefs/primary
+litefs status
+```
+
+## Escalation
+Page the data lead before promoting if the old primary might still be running, because two writers diverge.
+?d orbit-newhire | Diagnosis commands | consul kv get | How do I look up which node currently holds the edge database lease?
++++ orbit/orbit-infra-terraform
+## Scope
+Everything outside the clusters.
+~~~
+## Backend
+```hcl
+terraform { backend "gcs" { bucket = "orbit-tfstate" } }
+```
+
+| Environment | Apply |
+|---|---|
+| sandbox | on merge |
+| production | second reviewer |
+
+A stuck lock is cleared with `terraform force-unlock` after confirming no pipeline is running.
++++ orbit/orbit-infra-observability
+## Scope
+Orbit services only.
+~~~
+## Alert rule
+```yaml
+alert: EdgeErrorBudgetBurn
+expr: error_ratio_5m > 14.4 * 0.0005
+for: 2m
+```
+
+| Signal | Retention |
+|---|---|
+| metrics | 6 months |
+| traces | 7 days |
++++ orbit/orbit-infra-fleet
+## Scope
+The machines that run customer builds.
+~~~
+## Build log cleanup
+Build logs are deleted after 14 days to keep disks free. The weekly image job does the deleting.
+
+## Host states
+| State | Takes new builds |
+|---|---|
+| active | yes |
+| draining | no |
+| fenced | no |
+
+```sh
+orbctl fleet drain host-17
+```
++++ orbit/orbit-sec-postmortem-002
+## Timeline
+| Day | Event |
+|---|---|
+| 1 | crafted lockfile first used |
+| 6 | customer reports an unexpected artifact |
+| 7 | cache disabled and purged |
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| organisation id in key prefix | done |
+| canonicalise path components | done |
+| notify affected customers | done |
++++ orbit/orbit-sec-postmortem-004
+## Timeline
+| UTC | Event |
+|---|---|
+| 04:12 | seccomp violations begin |
+| 04:20 | account suspended |
+
+## Detection
+The jailer's audit log.
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| automatic suspension | done |
+| hypervisor upgrade | done |
++++ orbit/orbit-sec-postmortem-006
+## Timeline
+| Day | Event |
+|---|---|
+| 1 | workflow change merged |
+| 9 | review notices fork access |
+
+## Root cause analysis
+The trust policy matched the repository but not the branch or event type.
+~~~
+## Policy
+```json
+{"sub": "repo:orbit/release:ref:refs/heads/release"}
+```
++++ orbit/orbit-sec-rotation
+## Scope
+Keys that terminate customer traffic.
+~~~
+## Verification
+```sh
+orbctl keys list --scope edge
+```
+Every location must report the new key identifier before the old one is retired.
+?r orbit-sec-lead | Verification | new key identifier | What must every location show before we retire the previous TLS key?
++++ orbit/orbit-sec-threat-runners
+## Trust boundaries
+Customer code is hostile by assumption.
+~~~
+## Register
+| Threat | Control |
+|---|---|
+| mining | CPU anomaly detection |
+| scanning | egress limit and deny list |
+| escape | microVM and jailer |
+?r orbit-sec-lead | Register | CPU anomaly detection | How do we catch people mining coins on build machines?
++++ orbit/orbit-infra-artifact-gc
+## Purpose
+Keep storage cost flat without breaking deployments.
+~~~
+## Job
+```yaml
+schedule: "0 3 * * *"
+batch_size: 5000
+dry_run: false
+```
+
+| Kind | Collected |
+|---|---|
+| build outputs | yes |
+| release artifacts | no |
++++ orbit/orbit-runbook-artifact-gc
+## Scope
+Manual reclamation when the scheduled job cannot keep up.
+~~~
+## Commands
+```sh
+orbctl storage usage --by project
+orbctl artifacts gc --dry-run --older-than 720h
+```
+
+## Verification
+Usage falls under 70 percent and no live deployment reports a missing artifact.
++++ orbit/orbit-runbook-dns
+## Scope
+Users routed to the wrong location.
+~~~
+## Verification
+Samples from the affected network reach the expected location.

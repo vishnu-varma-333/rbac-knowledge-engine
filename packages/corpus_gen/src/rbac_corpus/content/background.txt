@@ -1,0 +1,125 @@
+onboard-first-week|If you get stuck|Most first-week problems are a stale VPN profile or a half-finished Homebrew upgrade. Ask in `#eng-newstarters` with the output of the failing command; someone who joined recently has usually hit the same thing and will answer faster than a ticket would.
+onboard-code-review|Tone|Prefix optional suggestions with `nit:` so the author knows they can ignore them. Explain the risk you see and avoid simply asking for a rewrite. When a thread passes five replies, talk for ten minutes and write the outcome back on the pull request.
+onboard-injection-handbook|What it cannot do|It does not run commands, change permissions or open tickets. It also cannot see chat history or anyone's inbox, so decisions that were only ever made in a thread are invisible to it until somebody writes them into a document.
+onboard-oncall-expectations|Before your first shift|Shadow one full week, confirm that the paging app can override silent mode, and test that your laptop reaches the production jump host from home. Read the last month of handoff notes so that recurring alerts do not surprise you.
+onboard-branching|Reverting|Prefer a revert over a forward fix when customers are affected. Reverts skip the usual wait for a second opinion but still run the full test suite, and the original author writes a short note on what the tests missed.
+onboard-observability-intro|Dashboards|Each service has one overview dashboard generated from its manifest, showing rate, errors, duration and saturation. Hand-made dashboards belong in a team folder and are deleted if nobody has opened them for a quarter.
+onboard-secrets-basics|What counts as a secret|Anything that grants access: passwords, private keys, webhook signing values and session cookies. Internal hostnames and feature names are not secrets, though they still do not belong in public issue trackers.
+onboard-incident-roles|Closing an incident|The commander declares the end only after customer impact has stopped and temporary mitigations are either removed or ticketed with an owner. The channel stays open for late observations until the review is published.
+onboard-testing|Test data|Fixtures are built by factories with fixed seeds so that failures reproduce. Never copy rows out of production to make a test pass; write the smallest record that shows the behaviour and name it after the bug.
+onboard-costs|Reading the bill|The weekly report groups spend by tag and highlights anything that grew by more than a quarter. A surprise is usually a forgotten load test, an unbounded log stream or a volume that outlived its instance.
+rfc-012|Alternatives at the time|A queue with delayed delivery was discussed and postponed because the team wanted to avoid another moving part. The in-process loop was kept, which also meant retries were lost whenever a pod restarted.
+rfc-042|Alternatives considered|A circuit breaker alone was rejected because it stops traffic without spreading it out. Server-advertised retry hints were attractive but the acquirer does not send them, so the client has to own the schedule.
+rfc-019|Why it was revisited|Merchants reported orders stuck as unpaid after brief outages on their side, and support was resending events by hand. The volume of those tickets made the original trade-off hard to defend.
+rfc-051|Ordering|Events are not guaranteed to arrive in order. Receivers should treat the object fetched from the API as the truth and use the event only as a hint that something changed.
+rfc-023|Out of scope|Multi-entity consolidation and foreign exchange revaluation are handled by the finance warehouse, which reads the journal but never writes to it.
+rfc-027|Client guidance|Generate the key when the user's intent is formed, for example when the checkout page loads, and keep it with the order. Generating it inside the HTTP client defeats the purpose, since each attempt would look new.
+rfc-031|Migration risk|Sidecar injection changes pod startup order, so jobs that open connections immediately need a readiness wait. Long-lived database connections were excluded from interception during the first wave.
+rfc-036|Cost|Cross-region transfer is the largest new line item. Compressing the replication stream reduced it enough that a fourth replica was discussed and then deferred until there is a customer need.
+rfc-047|Ownership|The producing team owns its schema and reviews changes proposed by consumers. An orphaned topic with no producer for a quarter is deleted after its subscribers have been told.
+rfc-055|Client behaviour|Rejected calls include a `Retry-After` header. Official SDKs honour it, and partners writing their own clients are asked to add randomness before retrying so that they do not return together.
+rfc-061|Debugging a preview|Developers get exec access to their own namespace only. Logs are labelled with the pull request number and vanish with the environment, so copy anything worth keeping into the review.
+rfc-066|Token format|Tokens carry no information about the underlying card. Display values such as the last four digits are stored alongside and returned by the tokenizer at creation time.
+rfc-072|Migration|Scripts are moved one at a time, running old and new side by side in dry-run mode until their outputs match for a full week. Ownership is assigned before the move, not after.
+rfc-077|Removing a flag|Delete the branch of code first, deploy, then remove the definition. Doing it in the other order makes the service fall back to defaults that may no longer be what anyone expects.
+rfc-080|Renames|Renaming a column is never done in place. It is treated as adding a new one, copying, and retiring the old name, even when the table is small enough that it seems safe.
+rfc-083|Holidays|No file is generated on days when the banking system is closed. Captures from those days are carried into the next business day's batch and reported separately so finance can reconcile them.
+rfc-088|Open questions|Whether refunds should follow the original acquirer during a switch is still undecided. Until it is, refunds stay where the capture happened, even if that provider is the unhealthy one.
+rfc-089|Merchant communication|Merchants see the held balance and its release dates in the dashboard. Support can explain the schedule but cannot change it.
+rfc-091|What does not belong here|Secrets and feature flags are deliberately excluded. Both have their own systems with access control and audit that a plain key-value store would not give us.
+rfc-094|History|The previous implementation spread these rules across four services, and two of them disagreed about whether a failed capture could be retried.
+rfc-096|Support access|Support staff outside the region see masked values. Unmasking requires a ticket naming the merchant and expires at the end of the working day.
+adr-001|Alternatives|A distributed SQL database would scale writes further but added latency on every commit and an operational model nobody on the team had run in production.
+adr-004|Operating notes|Partition counts are chosen at topic creation and rarely changed, because adding partitions breaks key ordering for consumers that depend on it.
+adr-007|Alternatives|GraphQL at the edge was considered and set aside; partners asked for predictable, cacheable resources more than flexible queries.
+adr-009|Revisit when|If the largest account passes a fifth of total volume we will split it by sub-account instead of adding partitions.
+adr-012|Removing a stale entry|Always confirm with the pipeline owner first. The recovery steps are kept in the operations runbooks rather than repeated here.
+adr-015|Migration|The old SDKs are removed service by service, and a service is done when its dashboards no longer query the previous vendor.
+adr-018|Display|Formatting into major units happens only at the very edge, in the user interface and in exported statements.
+adr-021|Exceptions|The ledger syncs manually so that a human sees the diff before it applies.
+adr-025|Schema changes|Adding a column upstream does not break the pipeline; dropping or retyping one needs a coordinated change to the consuming views.
+adr-028|Rollout|Old and new jobs ran in parallel for two billing cycles and their invoices were compared line by line before the switch.
+adr-031|Differences to watch|The local stream has no visibility timeout, so the worker claims abandoned messages explicitly to imitate cloud behaviour.
+api-payments-create|Authentication|Requests use a secret key in the `Authorization` header. Publishable keys can create tokens but cannot create payments.
+api-refunds|Timing|A refund is visible to the cardholder after the issuing bank processes it, which is outside our control and usually takes several business days.
+api-ledger-grpc|Authentication|Callers are identified by mesh identity; there are no API keys between internal services.
+api-merchant-onboarding|Validation|Country codes follow ISO 3166-1 alpha-2. Unsupported countries are rejected at creation rather than at activation.
+api-webhooks-admin|Testing|A test button sends a sample event marked as such, so receivers can be checked without creating a real payment.
+api-audit-export|Access|Only tenant administrators may request an export, and every request is itself recorded.
+infra-kubernetes-clusters|Namespaces|One namespace per service, with a default network policy that denies ingress until the owning team opens it.
+infra-terraform-modules|Reviews|A plan that destroys a stateful resource needs a second approver and a written reason in the pull request.
+infra-log-retention|Access|Developers can query logs for services their team owns. Broader access is granted for the length of an incident.
+infra-log-storage-costs|Reviewing spend|The heaviest ten streams are listed every month and their owners are asked whether each one is still needed.
+infra-db-backups|Restoring a single table|Restore the whole cluster to a side instance, then copy the table across. Restoring in place is not supported.
+infra-ci-runners|Capacity|Queue time is the signal to scale on; processor use on the nodes stays low while jobs wait for image pulls.
+infra-network-segmentation|Diagrams|The authoritative picture is generated from the Terraform code, so hand-drawn diagrams are treated as out of date.
+infra-capacity-planning|Related work|Load test scripts live next to each service so that they change when the service does.
+runbook-pg-wraparound|After the incident|File a ticket for whatever held the horizon back, and check that the alert fired early enough to act on. A second occurrence on the same database means autovacuum settings need review, not just another manual run.
+runbook-redis-quorum|What to tell customers|Logins may fail and request limits may be applied unevenly while the cache is degraded. No payment data is stored there, so say that plainly on the status page.
+runbook-tf-state-lock|Prevention|Give pipelines a generous timeout so they are not killed in the middle of an apply, and serialise runs per stack.
+runbook-kafka-lag|Do not|Do not reset a whole group to the latest offset to make the graph look better. Every skipped message is an event somebody was relying on.
+runbook-pg-pool|Follow-up|Add a statement timeout to the offending query path and a test that exercises it under load, then put the pool size back.
+runbook-settlement-stuck|Before resubmitting|Check the bank's maintenance calendar. A late acknowledgement during their planned window is normal and needs no action.
+runbook-acquirer-timeouts|Communication|Tell merchant support early, since merchants notice declined checkouts before our dashboards look alarming.
+runbook-cert-expiry|Common causes|Most renewals fail because a DNS record was removed or a solver lost its permissions during an unrelated change.
+runbook-node-notready|If several nodes fail at once|Stop draining and look for a shared cause such as a bad node image or a zone problem.
+runbook-dns|Confirming|Compare lookup latency from an affected pod before and after the change; the pattern disappears immediately if the diagnosis was right.
+runbook-ingest-backpressure|Root cause|Look for a newly deployed service emitting a span per loop iteration; it is the usual source of a sudden surge.
+runbook-hsm-failover|Do not|Never initialise the standby during an incident. It already holds the keys, and initialising it destroys them.
+runbook-ledger-freeze|Side effects|Captures and refunds queue upstream while writes are rejected, so expect a burst when the freeze is lifted.
+runbook-region-evacuation|Drills|The sequence is rehearsed in staging twice a year, and every drill has found at least one hard-coded hostname.
+runbook-sre-escalation|Courtesy|Escalating early is never criticised. Waiting an hour to avoid waking someone is.
+runbook-secrets-rotation|After rotating|Watch authentication error rates for every consumer of the credential and record the rotation in the ticket.
+threat-model-tokenizer|Residual risk|A compromise of the deployment pipeline could ship hostile code to these nodes; signed images and two-person review reduce but do not remove this.
+threat-model-webhooks|Residual risk|A merchant's own receiver may still be tricked by a replayed body if it skips verification, which we cannot enforce for them.
+sec-postmortem-011|What went well|The person who noticed the output reported it at once instead of deleting the log and hoping.
+sec-postmortem-014|What went well|Fraud monitoring flagged unusual payout changes early, so no money left the affected accounts.
+sec-postmortem-017|Root cause|The policy was copied from a sandbox where a wildcard had been harmless.
+sec-postmortem-019|Follow-up|The same check now covers container base images and build plugins.
+sec-postmortem-021|Root cause|A shared helper serialised the whole location object, including the query string.
+sec-postmortem-023|Root cause|The test instance was created by hand and never passed through the usual templates.
+sec-postmortem-026|What went well|The engineer reported the approval within minutes without fear of blame.
+sec-postmortem-029|Root cause|Partner credentials had no owner on our side once the integration shipped.
+sec-postmortem-031|Root cause|The profiling handler was registered on the default router by an imported library.
+sec-postmortem-034|Root cause|The migration script reused a helper meant for public sample datasets.
+infra-vault-operations|Upgrades|Upgrade standbys first, then step down the active node. Snapshot the storage before starting.
+runbook-clickhouse-lag|Afterwards|Compare row counts for the delayed window before telling analysts the figures are complete.
+orbit/orbit-welcome|Where to ask|`#orbit-help` for tooling and your squad channel for everything else. Questions asked in public get answered twice as often.
+orbit/orbit-style|Formatting|`rustfmt` and `prettier` run in a pre-commit hook, so style comments do not belong in review.
+orbit/orbit-release-notes|Voice|Write for the customer reading it during an upgrade: say what changed, who is affected and what to do.
+orbit/orbit-incidents-101|Roles|One person leads and one person writes. On a two-person shift the lead still does not debug alone for more than a few minutes.
+orbit/orbit-devloop|Troubleshooting|If the emulator serves stale code, delete the `.orbit` directory and start again.
+orbit/rfc-007|History|This was the first scheduler and was written in a week to unblock the beta.
+orbit/rfc-031|Why weights|Equal shares would have punished paying customers with large repositories while idle free accounts kept capacity reserved.
+orbit/rfc-042|Out of scope|Caching of container base layers is handled by the fleet images and is not covered by this design.
+orbit/rfc-044|Why limits|A single runaway script must not slow its neighbours on the same host.
+orbit/rfc-049|Developer impact|Nothing changes for customers; signing happens inside the release pipeline.
+orbit/rfc-053|Backpressure|If the disk buffer fills, the oldest lines are dropped and the build log shows a marker where the gap is.
+orbit/rfc-058|Health checks|Each location probes the others and publishes its view, so one bad observer cannot force a rollback.
+orbit/orbit-adr-002|Alternatives|Sandboxed container runtimes were tried but broke several popular build tools.
+orbit/orbit-adr-005|Limits|This suits read-heavy projects; write-heavy customers are pointed to a hosted database.
+orbit/orbit-adr-008|Trade-off|The repository is slower to clone, which new contributors notice first.
+orbit/orbit-api-deploys|Idempotency|Submitting the same digest to the same channel twice returns the existing deployment.
+orbit/orbit-api-tokens|Storage|Only a hash of each token is stored, so a lost token is replaced, never recovered.
+orbit/orbit-runbook-runner-oom|Customer message|Suggest reducing parallel test workers, which is the most common cause on their side.
+orbit/orbit-runbook-queue-stall|If it recurs|Capture a goroutine dump from the leader before stepping it down, or the evidence is lost.
+orbit/orbit-runbook-cert|Common mistake|A proxy in front of the domain answers the challenge itself and the request never reaches us.
+orbit/orbit-runbook-cache-storm|Watch|Origin request rate is the number to watch; hit ratio lags behind it.
+orbit/orbit-runbook-logrelay|Impact|Builds are not affected, only the live view of their output.
+orbit/orbit-runbook-origin|Background|Coalescing was off by default because it adds a small delay to uncontended reads.
+orbit/orbit-runbook-bgp|Tell support|Customers near the withdrawn location will see slightly higher latency until it returns.
+orbit/orbit-runbook-db|Data safety|Writes accepted by the old primary but not yet replicated may be lost, so note the last position.
+orbit/orbit-infra-terraform|Secrets|Provider credentials come from workload identity and are never written into state variables.
+orbit/orbit-infra-observability|Ownership|Each alert names a team and links to a runbook; alerts without both are rejected in review.
+orbit/orbit-infra-fleet|Hardware faults|A host with memory errors is fenced automatically and returned to the vendor.
+orbit/orbit-sec-postmortem-002|Root cause|The path was built from user-controlled names without canonicalising them first.
+orbit/orbit-sec-postmortem-004|Follow-up|The hypervisor was upgraded to the current release the same week.
+orbit/orbit-sec-postmortem-006|Root cause|The workflow trigger had been copied from an open source template.
+orbit/orbit-sec-rotation|If rotation fails|Keep the previous keys active and page the security lead; do not generate a third set.
+orbit/orbit-sec-threat-runners|Residual risk|Side channels between virtual machines on one host are accepted and reviewed yearly.
+orbit/orbit-infra-artifact-gc|Safety|Anything referenced by a live deployment is never considered for deletion.
+orbit/orbit-runbook-artifact-gc|Process|Announce the cleanup in the operations channel and run it in dry-run mode first.
+orbit/orbit-api-logs|Permissions|A token needs the log reading scope for the project in question.
+orbit/orbit-adr-011|Trade-off|Fewer people on the team can review the router, so two are being trained.
+orbit/orbit-runbook-dns|Ownership|The networking rota owns this page.
+api-reporting|Delivery|Finished files are kept for a limited period and can be downloaded again while they exist. Large date ranges are split into several files.

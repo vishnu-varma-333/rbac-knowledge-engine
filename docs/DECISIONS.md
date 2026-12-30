@@ -30,5 +30,23 @@ Both would be ways around authorization.
 ## ADR-010: Langfuse is an optional profile (planned)
 Its recommended single-machine size is 16 GiB.
 
-## ADR-011: Templated corpus (planned, Phase 2)
-Free, reproducible and with known correct answers.
+## ADR-011: Hand-written, rule-assembled corpus (Phase 2)
+Text is written by hand and assembled by fixed rules; no LLM calls at build time. Free, reproducible, and every golden label can be checked in a test. Cost: it is synthetic, more uniform than real documentation, and the same author wrote both query splits.
+
+## ADR-012: Re-indexing switches versions with one database commit
+Point ids include an index key (content, parser version, embedder, chunk size). New points are written first and are not servable; one PostgreSQL commit moves `served_key`; old points are deleted afterwards. Rejected: replacing points in place, which left old and new text live after a failed write, so removed text could still be served. **Contract for retrieval:** drop any candidate whose `index_key` differs from `Registry.servable()`, and check again before returning an answer.
+
+## ADR-013: Metadata-only changes never re-embed
+A folder, tier, title or supersede change updates the payload only. Payload folder and tier are filters and labels, never authorization.
+
+## ADR-014: Ordering and supersession rules
+A `revision` lower than the stored one is rejected and deletes leave tombstones. Revision 0 means unversioned and cannot be ordered. Supersede cycles are rejected; a document stays superseded through a deleted middle of a chain.
+
+## ADR-015: OpenFGA connection pool 80 and 10 concurrent checks per batch
+With the defaults, BatchCheck on cold data hit the 3 s deadline (failing closed). A larger pool alone or a concurrency cap alone did not fix a 12-user burst; both together did. See METRICS. Pool starvation is inferred from these experiments, not traced inside OpenFGA. The values suit this laptop stack and need load testing before production.
+
+## ADR-016: Phase 2 gate is run from the ingest worker
+The blueprint names `pytest packages/parsing`; the re-embedding gate is a property of the indexer, so its test lives in `apps/ingest_worker`.
+
+## ADR-017: Ingestion is direct calls for now
+Redis Streams and dead-letter handling are deferred to the API phase, when something produces events.

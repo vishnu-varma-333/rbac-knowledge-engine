@@ -1,0 +1,378 @@
++++ rfc-012
+## Context
+In early 2024 card authorisations had no shared retry behaviour. Three services each looped in their own way, one of them forever. Support could not tell a merchant how long a payment might stay undecided, and the acquirer had complained twice about bursts of repeated requests from our address range.
+
+## Decision
+One retry helper in the payments library, used by every caller of the acquirer client, configured through environment variables so that each service could be tuned without a code change.
+~~~
+## Configuration used at the time
+```yaml
+PAYMENT_RETRY_COUNT: "5"
+PAYMENT_RETRY_DELAY_SECONDS: "30"
+PAYMENT_RETRY_ON: "5xx"
+```
+These variables were removed when the successor shipped. A service that still sets them is running an old build.
+
+## Observed behaviour
+| Incident | Outage length | Requests at the acquirer afterwards |
+|---|---|---|
+| March 2024 | 90 seconds | 4.1 times normal |
+| June 2024 | 4 minutes | 5.8 times normal |
+| September 2024 | 40 seconds | 2.7 times normal |
+
+In each case the second wave arrived exactly one delay period after the acquirer recovered, and in June it was large enough to trip their protective limit, which extended the outage from our side by a further six minutes. The team first tried lowering the retry count, which reduced the height of the wave but not its shape. Every caller that failed at the same moment still came back at the same moment. That observation is what led to the replacement design, which spreads attempts out instead of only counting them.
++++ rfc-042
+## Context
+The first retry policy used a flat delay, and every client that failed together returned together. After the June 2024 outage the acquirer asked us to change it. The goal of this revision is to bound both how often and how long we try, and to make a retry provably safe.
+
+## Decision summary
+Exponential backoff with full jitter, a hard time budget, a short list of retryable failures and a mandatory idempotency header. Each of the four is needed: jitter without a budget still leaves payments undecided for minutes, and a budget without idempotency invites double charges.
+~~~
+## Alternatives rejected
+| Option | Why not |
+|---|---|
+| Keep fixed delay, add jitter only | still slow to give up |
+| Circuit breaker alone | stops traffic, does not spread it |
+| Retry in the gateway | gateway cannot see decline codes |
+| Infinite retry through a queue | merchants need an answer |
+
+## Interaction with other retries
+This policy covers card authorisations only. Refund submission has its own schedule of 4 attempts starting at 3 seconds, and webhook delivery is retried over days, not seconds. Do not reuse the authorisation settings for either: a refund that is abandoned after under a minute would need a person to resubmit it, and a webhook receiver that is down for an hour is normal. The settings are namespaced so they cannot be confused, `refunds.retry.max_attempts` for refunds and `webhooks.retry.max_attempts` for event delivery. The gateway itself never retries a POST. If a request times out between the gateway and the payments service, the merchant receives an error and is expected to send it again with the same key, at which point the idempotency layer returns the original result. Libraries must not add a second layer of retries underneath this one. In 2025 an HTTP client default of three transparent retries multiplied our attempts to nine per payment before anyone noticed, because each logical attempt looked like a single call in the logs. The client is now constructed with transport retries disabled, and a unit test asserts it. Dashboards count attempts at the socket, not in business code, so a regression of this kind shows up as a ratio above the configured maximum. Alerting on that ratio is owned by core payments, and the alert is named `RetryAmplification`.
+
+## Open questions
+Whether the schedule should vary by card network is undecided. One network publishes guidance that would allow a later fourth attempt for soft declines, which this version does not attempt at all.
++++ rfc-019
+## Context
+Merchants wanted to be told about payment outcomes without polling. The first implementation reused the internal notification library, which had been written for email-like messages where an occasional loss was acceptable.
+~~~
+## Payload example
+```json
+{"type": "payment.captured", "id": "evt_81", "data": {"payment_id": "pay_55"}}
+```
+
+## Alternatives rejected
+Polling only was rejected because large merchants were already calling the status endpoint every few seconds for each open order. A shared message queue that merchants consume directly was rejected because it would expose our broker to third parties and require us to manage their credentials and quotas.
+
+## Known gaps
+There is no replay, no dead letter store and no record a merchant can inspect to find out whether an event was ever sent. Disabled endpoints are removed silently after repeated failures, and the only trace is a line in the dispatcher log.
++++ rfc-051
+## Context
+Under the first design a brief outage at a merchant meant permanent loss of events. This version trades simplicity for durability: an event is stored before it is sent and kept until it is acknowledged or expires.
+~~~
+## Retry schedule for deliveries
+| Attempt | Wait before it |
+|---|---|
+| 1 | immediately |
+| 2 | 1 minute |
+| 3 | 10 minutes |
+| 4 and later | doubling, at most 6 hours |
+
+The setting is `webhooks.retry.max_attempts`, default 20. It is unrelated to the card authorisation settings.
+
+## Alternatives rejected
+Exactly-once delivery was rejected as impossible across a network we do not control. Ordering guarantees were rejected because one slow event would block every later one for that merchant, which during an incident is the worst possible behaviour.
++++ rfc-023
+## Context
+Finance could not explain a balance: the number in the account table was the sum of years of in-place updates, some made by hand. An auditor asked for the history of one merchant balance and reconstructing it took two engineers a week.
+~~~
+## Alternatives rejected
+| Option | Problem |
+|---|---|
+| Event sourcing framework | new runtime to operate |
+| Temporal tables | history without accounting meaning |
+| Third party ledger | card data boundary and lock-in |
+
+## Migration
+Historical balances were loaded as a single opening entry per account, dated to the cutover, with `source_ref` set to `opening:<account_id>`. Anything before that date is answered from the archived database, read only.
+
+## Open questions
+How to close accounting periods without blocking late corrections. The current proposal is a correcting entry in the open period that references the original.
+?r dev-maya | Migration | opening entry | What did we load for the old history when the journal went live?
++++ rfc-027
+## Context
+Networks fail after the server has done the work but before the client hears about it. Without a way to recognise a repeat, the safe-looking action, sending again, charges a customer twice.
+~~~
+## Flow
+```text
+receive request -> look up (merchant, key)
+  none     -> insert row as in_progress, execute, store response
+  finished -> compare body hash, return stored response
+  running  -> wait, then ERR_IDEMPOTENCY_IN_FLIGHT
+```
+
+## Related error codes
+| Code | Status | Meaning |
+|---|---|---|
+| ERR_IDEMPOTENCY_IN_FLIGHT | 425 | first request still running |
+| ERR_IDEMPOTENCY_EXPIRED | 410 | key seen but its record was purged |
+| ERR_IDEMPOTENCY_KEY_MISSING | 400 | header absent on an endpoint that requires it |
+
+## Scope
+Keys are scoped per merchant and per route. Event consumers deduplicate differently, on the event identifier, and keep those identifiers for 7 days; that window has nothing to do with this header.
++++ rfc-031
+## Context
+Traffic between services was unencrypted inside the cluster and every team measured latency differently. An assessment required encryption in transit for anything touching payment data before the end of the year.
+
+## Requirements
+Mutual TLS without application changes, per-route success rate and latency, and a control plane two people can operate.
+~~~
+## Comparison
+| Criterion | Linkerd | Istio | Library in each service |
+|---|---|---|---|
+| Proxy memory | about 20 MB | about 90 MB | none |
+| Configuration surface | small | large | per language |
+| Application changes | none | none | required |
+
+## Rollback
+Removing the injection annotation and restarting a deployment takes a service out of the mesh. Keep plain-text ports open until the whole wave has soaked for two weeks.
+
+## Open questions
+Whether to enforce authorisation policy in the mesh as well as in the services.
++++ rfc-036
+## Context
+Merchants in Asia and the Americas saw dashboard loads of several seconds, almost all of it round trips to Europe. Reporting queries also competed with authorisations on the primary.
+
+## Decision
+Physical streaming replicas in two further regions, used only by reads that declare how stale an answer they can accept.
+~~~
+## Declaring tolerance
+```go
+ctx = db.WithStaleness(ctx, 2*time.Second)
+```
+A call without a declaration goes to the primary, so forgetting it is safe.
+
+## Alternatives rejected
+Logical replication was rejected because schema changes would need separate handling on every subscriber. Active-active writes were rejected: conflict resolution on money is not something we are willing to own.
+
+## Open questions
+The unplanned-outage runbook assumes a human decides to promote. Automatic promotion is deferred until we can prove that a partitioned primary is fenced.
++++ rfc-047
+## Context
+A producer renamed a field and four consumers failed at two in the morning. Nobody knew who consumed the topic.
+~~~
+## Example definition
+```proto
+message RefundCreated {
+  string refund_id = 1;
+  string payment_id = 2;
+  int64 amount_minor = 3;
+  reserved 4;
+}
+```
+
+## Alternatives rejected
+JSON Schema was rejected because optional-by-default fields hid breaking changes. Avro was close; Protobuf won because the services already compile it for internal calls.
+
+## Enforcement
+Publishing with an unregistered schema fails with `ERR_SCHEMA_UNREGISTERED`. An incompatible change is refused at registration time with `ERR_SCHEMA_INCOMPATIBLE`, before any message is written.
++++ rfc-055
+## Context
+One merchant's misconfigured script sent forty thousand requests a second and slowed checkout for everyone. Limits existed only in two services, with different rules.
+~~~
+## Response when limited
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 1
+X-RateLimit-Remaining: 0
+```
+The body carries `ERR_RATE_LIMITED`. That code means the caller exceeded a quota; it is different from the backend failure described above.
+
+## Alternatives rejected
+Token buckets in each gateway instance drift as instances scale. A fixed window allowed twice the quota around the boundary.
+
+## Related limits
+The login page and the reporting API have their own limits, described with those features, and they are not governed by this table.
++++ rfc-061
+## Context
+Reviewers could only read code. Shared staging was broken about a third of the time because two branches stepped on each other.
+~~~
+## Manifest
+```yaml
+preview:
+  ttl: 72h
+  seed: synthetic-small
+  resources: {cpu: "4", memory: 8Gi}
+```
+
+## Alternatives rejected
+A separate cluster per pull request cost too much and took nine minutes to start. Sharing one database between previews reintroduced the interference we were trying to remove.
+
+## Open questions
+Whether mobile builds should point at previews automatically.
++++ rfc-066
+## Context
+Card numbers passed through six services, which put all six in scope for the card industry assessment.
+
+## Decision
+One service receives the number, returns a token, and is the only component that can reverse it.
+~~~
+## Interface
+| Call | Input | Output | Who may call |
+|---|---|---|---|
+| Tokenise | card number | token | gateway only |
+| Detokenise | token | card number | acquirer connector only |
+| Describe | token | brand, last four | any service |
+
+## Failure handling
+If the service is unreachable, new card payments fail with `ERR_TOKENIZER_UNAVAILABLE`; payments made with an existing token continue only when the connector holds a network token.
+
+## Alternatives rejected
+Encrypting the number in each service still leaves every holder of a key in scope.
++++ rfc-072
+## Context
+Sixty scheduled scripts ran on two hosts. A failure sent mail to an address nobody read, and a host restart silently skipped that night's work.
+~~~
+## Workflow skeleton
+```python
+@workflow.defn
+class CloseAccount:
+    @workflow.run
+    async def run(self, merchant_id: str) -> None:
+        await workflow.execute_activity(freeze, merchant_id, retry_policy=POLICY)
+```
+Activity retries follow their own policy and are independent of the card retry schedule.
+
+## Alternatives rejected
+Airflow suits data pipelines with daily granularity, not per-merchant processes that wait for days. A queue plus our own state table was how two of the existing scripts already worked, badly.
++++ rfc-077
+## Context
+An audit of flags found 312, of which 190 had not changed value in a year and 14 had no identifiable owner.
+~~~
+## Entry format
+```yaml
+- name: retry_v2_enabled
+  owner: core-payments
+  expires: 2026-03-01
+  default: false
+```
+
+## Alternatives rejected
+Deleting stale flags automatically was rejected because the code would fall back to a default nobody had tested. Paging on expiry was rejected as noise.
+
+## Exceptions
+Permission-style entitlements are not flags. They belong in the authorisation system and are not listed here.
++++ rfc-080
+## Context
+A migration that added an index without the concurrent option blocked checkout for eleven minutes.
+~~~
+## Template
+```sql
+SET lock_timeout = '2s';
+SET statement_timeout = '15min';
+ALTER TABLE payments ADD COLUMN network_ref text;
+CREATE INDEX CONCURRENTLY payments_network_ref ON payments (network_ref);
+```
+The `statement_timeout` above bounds a migration step only and is not the timeout used by application queries.
+
+## Review checklist
+| Change | Allowed in one release |
+|---|---|
+| add nullable column | yes |
+| add not-null constraint | validate separately |
+| change column type | no |
+| drop column | only after a release without reads |
++++ rfc-083
+## Context
+Payouts were computed by a single query at night. A rerun after a failure could pay a merchant twice.
+
+## Decision
+Freeze the set of captures at the cutoff, assign them to a numbered batch, and derive the file only from that batch.
+~~~
+## File layout
+| Record | Fields |
+|---|---|
+| header | batch date, sequence |
+| detail | merchant account, amount_minor, currency |
+| trailer | count, control total |
+
+## Alternatives rejected
+Streaming each payout to the bank individually costs more per transfer and cannot be reconciled against one control total.
+
+## Related
+What to do when the bank stays silent is described in the settlement runbook and is deliberately not repeated here.
++++ rfc-088
+## Context
+A single acquirer was a single point of failure for card revenue. Negotiating a second contract took most of a year, and its commercial terms are the reason this document is restricted.
+
+## Decision
+Automatic routing to the secondary based on error rate, with a bounded duration and a manual override.
+~~~
+## Health evaluation
+```yaml
+failover:
+  window: 5m
+  min_requests: 500
+  return_after_healthy: 15m
+```
+Declines are excluded from the error rate; only transport failures and 5xx answers count.
+
+## Alternatives rejected
+Splitting traffic permanently between two providers was rejected because the secondary's pricing makes it expensive at volume.
++++ rfc-089
+## Context
+Chargebacks from a few merchants arrive weeks after we have paid them out, and by then the balance can be empty.
+
+## Decision
+Hold back part of each payout for merchants the risk model flags, and release it on a rolling schedule.
+~~~
+## Release schedule
+| Month of capture | Released in |
+|---|---|
+| January | July |
+| February | August |
+| March | September |
+
+## Alternatives rejected
+Delaying whole payouts was rejected as too harsh on cash flow. Requiring a bank guarantee excluded most small sellers.
+?r dev-maya | Release schedule | July | When does money held back from a January sale become payable?
++++ rfc-091
+## Context
+Changing a timeout meant a deployment, which during an incident took longer than the incident.
+~~~
+## Example
+```yaml
+acquirer:
+  client:
+    timeout_ms: 8000
+    connect_timeout_ms: 1500
+```
+`connect_timeout_ms` bounds opening the connection; `timeout_ms` bounds the whole call.
+
+## Alternatives rejected
+Environment variables need a restart. A hosted configuration service would put a third party on the startup path of the ledger.
+
+## Failure behaviour
+If `etcd` is unreachable the sidecar keeps the last good file and raises `ConfigStale` after 30 minutes.
++++ rfc-094
+## Context
+Payment status was a free-text column written by several services, and reports disagreed about what "completed" meant.
+
+## Decision
+A single state machine owned by the payments service, with events as the only input.
+~~~
+## Transition table excerpt
+| From | Event | To |
+|---|---|---|
+| CREATED | authorize_ok | AUTHORIZED |
+| AUTHORIZED | capture | CAPTURED |
+| AUTHORIZED | void | FAILED |
+| CAPTURED | settle | SETTLED |
+
+## Open questions
+Partial captures are modelled as amounts, not states, and it is not yet clear that this holds for multi-shipment orders.
++++ rfc-096
+## Context
+Several large European customers require that personal data stays inside the Union, and our default replication copies everything to three continents.
+~~~
+## Fields treated as personal
+| Field | Replicated outside region |
+|---|---|
+| cardholder name | no |
+| email | no |
+| amount and currency | aggregated only |
+
+## Alternatives rejected
+A completely separate European deployment would double operational work for a minority of merchants.
+
+## Open questions
+Where support tickets that quote customer details should be stored.

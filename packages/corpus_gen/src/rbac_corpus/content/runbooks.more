@@ -1,0 +1,288 @@
++++ runbook-pg-wraparound
+## Scope
+Applies to every PostgreSQL 16 cluster. It is not the runbook for connection errors: `ERR_PG_POOL_EXHAUSTED` and `ERR_PG_LOCK_TIMEOUT` have different causes and vacuuming will not help them.
+~~~
+## Verification
+```sql
+SELECT max(age(datfrozenxid)) FROM pg_database;
+```
+The value should fall below 200 million and writes should succeed again. Watch `pg_stat_progress_vacuum` for tables still being frozen.
+
+## Escalation
+| After | Who |
+|---|---|
+| 10 minutes without progress | database lead |
+| writes still refused after 30 minutes | incident commander |
+
+## Why it happens
+Every row carries the identifier of the transaction that wrote it, and those identifiers are a 32-bit counter that wraps. Vacuum protects old rows by freezing them, but it cannot freeze anything newer than the oldest thing still looking at the database. A forgotten replication slot, a prepared transaction nobody committed or a reporting session left open over a weekend all hold that horizon still while the counter keeps advancing. Autovacuum then runs again and again, reports success and reclaims nothing. When the distance to wraparound gets small enough the server stops accepting commands that need a new identifier, which is what applications see as failed writes. Reads keep working, so health checks that only run a select stay green and the first signal is often a merchant. The fix is therefore always two steps: remove whatever pins the horizon, then let freezing catch up. Running the freeze first wastes the outage window. Do not use single-user mode unless the server refuses even vacuum, because it takes the whole cluster offline and is far slower than the parallel command above.
+?d contractor-lee | Why it happens | 32-bit counter | Why does Postgres eventually refuse writes if old rows are never frozen?
+?d contractor-lee | Verification | 200 million | How do I confirm a freeze recovery worked on our database?
++++ runbook-redis-quorum
+## Scope
+The cache cluster behind rate limiting and sessions. The separate single-node Redis used for local queues is not covered. The warning `ERR_REDIS_QUORUM_DEGRADED` means one replica is missing while a quorum still exists, and needs a ticket rather than this procedure.
+~~~
+## Verification
+```sh
+redis-cli -c cluster info | grep -E 'cluster_state|cluster_slots_ok'
+```
+All 16384 slots must be reported as ok and error rates in the gateway must return to baseline.
+
+## Escalation
+Page platform infra if a shard has no surviving copy, since that means data loss for that key range and a decision about restoring from the last snapshot.
+
+## Choosing between takeover and waiting
+A normal failover needs a majority of masters to vote, which is exactly what is missing here. Takeover skips the vote, and that is why it is dangerous: if the old masters are merely partitioned rather than dead, two nodes will accept writes for the same slots and the loser's data is discarded when the partition heals. Before taking over, confirm from the cloud console that the failed instances are stopped or terminated, not just unreachable from your shell. If they are unreachable but running, stop them first. The cached data is disposable, so when in doubt it is safer to lose it and rebuild than to run a split cluster. Rate limit counters will restart from zero and users will need to sign in again. Both are acceptable and both should be mentioned on the status page. Do not flush the whole cluster to speed recovery: surviving shards still hold valid sessions and flushing turns a partial outage into a total one.
+?d contractor-lee | Choosing between takeover and waiting | partitioned | What is the danger in forcing a cache replica to take over without a vote?
++++ runbook-tf-state-lock
+## Scope
+Stacks under `terraform/stacks`. The Argo CD sync lock is unrelated and has no unlock command.
+~~~
+## Verification
+```sh
+terraform plan -detailed-exitcode
+```
+Exit code 0 means state and reality agree; 2 means drift that you must read before applying anything.
+
+## Escalation
+If a restore from an earlier version is needed, a second engineer reviews the version chosen before it is copied.
+?d contractor-lee | Verification | -detailed-exitcode | After releasing a stuck lock, how do I check state matches reality?
++++ runbook-kafka-lag
+## Scope
+All consumer groups on the event brokers. Lag on the change data capture connector is a different problem with its own runbook.
+~~~
+## Diagnosis commands
+```sh
+kafka-consumer-groups --bootstrap-server $BROKER --describe --group ledger-projector
+kafka-console-consumer --topic payments.refund.created --partition 3 --offset 88123 --max-messages 1
+```
+
+## Verification
+Lag falls steadily and `records-consumed-rate` returns to its usual level. A flat line at zero rate after a restart means the group is stuck rebalancing.
+
+## Escalation
+The owning team decides whether a skipped record must be replayed. Never decide that alone from the pager.
+?d contractor-lee | Diagnosis commands | kafka-console-consumer | How can I look at the single record a consumer is choking on?
++++ runbook-pg-pool
+## Scope
+Pool exhaustion between services and PostgreSQL. A related code, `ERR_PG_POOL_TIMEOUT`, means one client waited too long while the pool still had capacity to recover; treat it as latency, not exhaustion.
+~~~
+## Verification
+`cl_waiting` returns to zero and the service error rate drops within two minutes.
+
+## Settings reference
+| Setting | Normal | During mitigation |
+|---|---|---|
+| default_pool_size | 20 | 40 |
+| reserve_pool_size | 5 | 5 |
+| query_wait_timeout | 120s | 120s |
+
+## Escalation
+If waiting clients return after the increase, page the database lead: something is holding transactions open and a bigger pool only delays the next failure.
+?r dev-maya | Settings reference | 40 | What value may the pool be raised to while we are firefighting connection starvation?
++++ runbook-settlement-stuck
+## Scope
+Outbound payout files only. Missing inbound bank statements raise `SettlementStatementMissing`, a different alert with no resubmission step.
+~~~
+## Diagnosis commands
+```sh
+aws s3 ls s3://meridian-settlement/outbound/
+sha256sum settlement-2026-01-14.csv
+settlectl status --batch 2026-01-14
+```
+
+## Verification
+`settlectl status` shows `ACKNOWLEDGED` with a bank reference. Record that reference in the ticket.
+
+## Timeline expectations
+| Stage | Normal duration |
+|---|---|
+| file generation | under 10 minutes |
+| bank acknowledgement | under 2 hours |
+| alert threshold | 3 hours |
+?r dev-maya | Diagnosis commands | settlectl status | Which command shows where a particular payout batch stands?
++++ runbook-acquirer-timeouts
+## Scope
+Slow or hanging calls to the card acquirer. Declines are not timeouts. `ERR_ACQUIRER_UNAVAILABLE` is returned when the connection is refused outright and calls for a different response, because shortening a timeout does nothing for a refused connection.
+~~~
+## Diagnosis commands
+```sh
+promql 'rate(acquirer_requests_total{outcome="timeout"}[5m])'
+confctl get acquirer.client.timeout_ms
+```
+
+## Verification
+The timeout rate falls and checkout latency at p99 returns under 3 seconds.
+
+## Related
+Whether to move traffic to another provider is a core payments decision recorded in a restricted design, and is not made from this page.
+?r dev-maya | Scope | refused outright | How does a refused connection to the card partner differ from a slow one?
++++ runbook-cert-expiry
+## Scope
+Certificates issued by cert-manager for our own hostnames. Mesh workload certificates renew themselves and are not handled here.
+~~~
+## Diagnosis commands
+```sh
+kubectl get certificate -A | grep False
+cmctl status certificate api-tls -n edge
+kubectl describe challenge -n edge
+```
+
+## Verification
+```sh
+openssl s_client -connect api.meridian.example:443 </dev/null | openssl x509 -noout -enddate
+```
+
+## Escalation
+Page platform infra if a public certificate has less than 48 hours left.
+?d contractor-lee | Escalation | 48 hours | How little time left on a public certificate justifies paging the platform team?
++++ runbook-node-notready
+## Scope
+Worker nodes. A control plane problem shows as API errors, not as a single unhealthy node.
+~~~
+## Diagnosis commands
+```sh
+kubectl describe node "$NODE" | sed -n '/Conditions/,/Addresses/p'
+df -h /var/lib/containerd
+```
+
+| Condition | Likely cause |
+|---|---|
+| DiskPressure | image build-up or runaway logs |
+| MemoryPressure | a pod without limits |
+| PIDPressure | a fork loop |
+
+## Verification
+The node reports `Ready` for ten minutes before you uncordon it.
+?d contractor-lee | Diagnosis commands | PIDPressure | What does PIDPressure usually indicate on a sick worker?
++++ runbook-dns
+## Scope
+Resolution inside the clusters. Problems resolving our public names from the internet belong to the DNS provider.
+~~~
+## Diagnosis commands
+```sh
+kubectl -n kube-system logs -l k8s-app=kube-dns --tail=100
+dig +tries=1 +time=6 ledger.payments.svc.cluster.local
+conntrack -S | grep insert_failed
+```
+A rising `insert_failed` counter confirms the race.
+
+## Verification
+Latency histograms lose the spike within minutes of the change.
+
+## Escalation
+If the failures continue with the local cache enabled, suspect upstream resolvers and involve networking.
+?d contractor-lee | Diagnosis commands | insert_failed | Which counter proves that lookups are hitting the connection tracking race?
++++ runbook-ingest-backpressure
+## Scope
+The telemetry collector. Payment event ingestion is a different pipeline and must never be made to drop data.
+~~~
+## Diagnosis commands
+```sh
+kubectl -n obs top pods -l app=otel-collector
+curl -s localhost:8888/metrics | grep -E 'queue_size|refused_spans'
+```
+
+## Verification
+Refused spans return to zero and `queue_depth` stays under 5000 for 30 minutes.
+
+## Settings
+| Setting | Default |
+|---|---|
+| queue_size | 25000 |
+| num_consumers | 10 |
+?d contractor-lee | Settings | num_consumers | How many consumers does the telemetry collector queue use by default?
++++ runbook-hsm-failover
+## Scope
+The signing modules used for card network messages. A software signing key outage follows the secrets process instead.
+~~~
+## Diagnosis commands
+```sh
+hsmctl status --all
+hsmctl sign-test --key network-mac-1
+```
+`ERR_HSM_DEGRADED` means one partition is slow but answering; do not fail over for it.
+
+## Verification
+Queued payments drain within ten minutes of the switch.
+
+## Escalation
+The vendor case is opened immediately, even if the standby works, because we are now without redundancy.
+?r sre-sam | Diagnosis commands | ERR_HSM_DEGRADED | Should I switch signing modules when one partition is only slow?
++++ runbook-ledger-freeze
+## Scope
+The journal database only. Freezing does not stop authorisations, which are recorded upstream and posted later.
+~~~
+## Verification
+```sh
+ledgerctl status
+```
+The output shows `frozen=true` with the ticket number and the operator.
+
+## Alternatives before freezing
+| Situation | Prefer |
+|---|---|
+| one bad producer | stop that producer |
+| one corrupted account | hold that account |
+| unknown corruption | freeze |
+
+## Escalation
+Tell the finance duty officer as soon as writes are frozen, since settlement will miss its cutoff if the freeze lasts.
+?r sre-sam | Alternatives before freezing | hold that account | If only a single account is damaged, what should I do instead of stopping all writes?
++++ runbook-region-evacuation
+## Scope
+Loss of a whole region. A single failing availability zone is handled by rescheduling and does not use this page.
+~~~
+## Verification
+Authorisation success is above 99 percent for fifteen minutes and no connections reach the old primary.
+
+## Communication
+The status page is updated at the start, after promotion and at the end.
++++ runbook-sre-escalation
+## Scope
+Who to wake and in what order. It does not say how to fix anything.
+~~~
+## Contact matrix
+| Domain | Secondary contact |
+|---|---|
+| database | database lead |
+| network | platform infra |
+| payments | core payments on call |
+
+## Silences
+A silence without an expiry is deleted by the nightly job. Silences longer than 24 hours need a ticket.
+?r sre-sam | Silences | 24 hours | How long may an alert be muted before a ticket is required?
++++ runbook-secrets-rotation
+## Scope
+Credentials issued or held by Vault. Laptop tokens expire on their own and are not rotated here.
+~~~
+## Verification
+```sh
+vault list sys/leases/lookup/database/creds/ledger
+```
+Only leases created after the revocation should remain, and services should show no authentication errors after one refresh cycle.
+
+## Rotation calendar
+| Secret | Interval |
+|---|---|
+| database leases | automatic |
+| webhook signing key | 90 days |
+| root token | never kept |
+?r sec-analyst-omar | Rotation calendar | 90 days | How often is the webhook signing key due for replacement?
+?d intern-excluded | Emergency | vault operator seal | Which command locks the whole secret store if the root credential leaks?
++++ runbook-clickhouse-lag
+## Scope
+The capture pipeline into the analytics store. Kafka consumer lag for application services is covered separately.
+~~~
+## Diagnosis commands
+```sql
+SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn))
+FROM pg_replication_slots;
+```
+
+## Verification
+The connector reports `RUNNING` and lag returns under 60 seconds.
+
+## Escalation
+If retained log passes 200 GB, involve the database lead before doing anything else.
+?d contractor-lee | Escalation | 200 GB | At what amount of retained write-ahead log do we bring in the database lead for the analytics feed?

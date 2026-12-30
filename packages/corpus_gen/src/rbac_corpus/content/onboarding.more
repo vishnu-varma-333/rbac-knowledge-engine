@@ -1,0 +1,145 @@
++++ onboard-first-week
+## Who this is for
+Engineers in their first week. Contractors follow the same steps but request access through their sponsoring lead.
+~~~
+## Day by day
+| Day | Goal |
+|---|---|
+| 1 | laptop working, accounts created |
+| 2 | run a service locally |
+| 3 | first small pull request |
+| 5 | shadow the on-call engineer for an hour |
+
+## Run a service locally
+```sh
+make up
+mrdn dev run payments-api --with-deps
+curl -s localhost:8080/healthz
+```
+If the health check reports a dependency as down, look at `docker compose logs` for that container before asking for help. Most often a port is already taken by something you installed earlier.
++++ onboard-code-review
+## Why we review
+Review spreads knowledge and catches design problems. It is not a substitute for tests, and reviewers are not expected to run your code.
+~~~
+## Author checklist
+```text
+[ ] description says why, not only what
+[ ] migration follows expand and contract
+[ ] new error codes are documented
+[ ] flag has an owner and expiry
+```
+
+## Disagreements
+If author and reviewer cannot agree after one conversation, the owning team lead decides the same day. A blocked change is more expensive than an imperfect one that can be revised.
++++ onboard-injection-handbook
+## Scope
+How to get useful answers and what to do when you do not. It applies to the assistant inside the chat tool and the web console.
+~~~
+## Example questions
+| Weak | Better |
+|---|---|
+| database broken | payments-api logs ERR_PG_POOL_TIMEOUT, what now |
+| how do retries work | how many times is a failed card authorisation retried |
+
+## Citations
+Every answer links to the section it used. Open it before acting on anything destructive: the assistant quotes documents, and documents can be out of date.
++++ onboard-oncall-expectations
+## Who joins
+Engineers join a rotation after three months and one shadow week.
+~~~
+## Severity guide
+| Severity | Example | Response |
+|---|---|---|
+| SEV1 | payments failing | page now |
+| SEV2 | dashboard down | page now |
+| SEV3 | one noisy job | next morning |
+
+## Handing over
+Write what is still broken, what is silenced and when the silence ends. A handover without expiry dates is incomplete.
++++ onboard-branching
+## Why trunk
+Long-lived branches made every release a merge project.
+~~~
+## Commands
+```sh
+git switch -c maya/short-description origin/main
+git push -u origin HEAD
+mrdn flags create checkout_copy --owner core-payments --expires 2026-09-01
+```
+
+## Hotfixes
+A hotfix is an ordinary change to `main` with expedited review, never a branch cut from an old release tag.
++++ onboard-observability-intro
+## Where to start
+Open the service overview, then follow an exemplar from a latency bucket into its trace and from there into the logs.
+~~~
+## Queries to keep handy
+```promql
+histogram_quantile(0.99, sum by (le) (rate(http_server_duration_seconds_bucket{service="payments-api"}[5m])))
+```
+
+| Signal | Tool |
+|---|---|
+| metrics | Prometheus and Mimir |
+| logs | Loki |
+| traces | Tempo |
++++ onboard-secrets-basics
+## Why it matters
+A leaked credential is usually used within minutes of being published.
+~~~
+## Pre-commit setup
+```sh
+pre-commit install
+pre-commit run gitleaks --all-files
+```
+
+## Where not to put them
+| Place | Why not |
+|---|---|
+| chat messages | searchable and retained |
+| CI variables without masking | printed in logs |
+| screenshots | indexed by the wiki |
++++ onboard-incident-roles
+## Why roles
+In an incident without roles, everyone debugs and nobody tells customers anything.
+~~~
+## Channel commands
+```text
+/incident open sev2 "checkout latency"
+/incident role commander @you
+/incident note "rolled back release 412"
+```
+
+## Handing over command
+Say the new commander's name in the channel and wait for them to confirm. Until they do, you still hold the role.
++++ onboard-testing
+## Layers
+| Layer | Runs on | Typical duration |
+|---|---|---|
+| unit | every push | under 2 minutes |
+| contract | every push | under 5 minutes |
+| end to end | merge queue | about 20 minutes |
+~~~
+## Running them
+```sh
+make test
+buf breaking --against '.git#branch=main'
+pytest -q -m "not integration"
+```
+
+## Coverage
+We look at which failures tests would have caught, not at a percentage target.
++++ onboard-costs
+## Why
+Cost is an engineering property like latency, and the person who creates a resource is best placed to remove it.
+~~~
+## Finding what you own
+```sh
+mrdn cost report --owner "$USER" --last 30d
+```
+
+| Common leftover | How to spot it |
+|---|---|
+| unattached volume | state is available |
+| idle load balancer | no requests for a week |
+| old snapshot | older than the retention rule |

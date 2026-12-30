@@ -1,4 +1,4 @@
-.PHONY: up down check test test-integration model model-check
+.PHONY: ingest up down check test test-integration model model-check
 
 up:
 	docker compose up -d --wait
@@ -27,3 +27,7 @@ model:
 # Fails if model.json was not regenerated after editing model.fga.
 model-check:
 	$(TRANSFORM) | diff - packages/authz/src/rbac_authz/model.json
+
+# Loads the sample corpus into Qdrant. Downloads two small public embedding models the first time.
+ingest:
+	uv run python -m rbac_ingest corpus

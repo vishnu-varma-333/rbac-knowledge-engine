@@ -1,0 +1,231 @@
++++ threat-model-tokenizer
+## Scope and trust boundaries
+The gateway and the acquirer connector are the only callers. Operators reach the nodes through the deployment pipeline alone. The cloud provider's hypervisor is assumed trustworthy.
+~~~
+## Threat register
+| Threat | Likelihood | Impact | Owner |
+|---|---|---|---|
+| memory scraping | low | critical | security engineering |
+| mapping export | low | critical | security engineering |
+| denial of service | medium | high | platform infra |
+
+## Verification of controls
+A quarterly exercise attempts to obtain a shell and to run an export with a single approver. Both must fail and both attempts must appear in the audit trail within five minutes. Findings are tracked until closed, and an unresolved critical finding blocks releases of the service.
+?d intern-excluded | Verification of controls | quarterly exercise | How often do we test that nobody can get a shell on the tokenizer?
+?d intern-excluded | Threat register | denial of service | Which tokenizer threat is rated medium likelihood?
++++ threat-model-webhooks
+## Scope and trust boundaries
+Merchant URLs are untrusted input. The dispatcher runs in its own namespace with no access to internal service names.
+~~~
+## Threat register
+| Threat | Mitigation |
+|---|---|
+| request forgery | resolve and filter addresses, pin the resolved address |
+| secret disclosure | show once, store encrypted |
+| replay | timestamped signature |
+| slow receiver | per-endpoint concurrency cap of 8 |
+
+## DNS rebinding
+Checking a name and then letting the HTTP client resolve it again leaves a gap an attacker controls. The dispatcher therefore connects to the address it validated and sends the original name in the host header.
+?r sec-lead | Threat register | concurrency cap of 8 | What limit protects us from a receiver that answers very slowly?
++++ sec-postmortem-011
+## Timeline
+| UTC | Event |
+|---|---|
+| 09:14 | pipeline prints the token |
+| 09:41 | engineer notices it in the log |
+| 09:52 | build log hidden |
+| 10:01 | token revoked |
+
+## Root cause
+A debugging flag added during a flaky upload made curl print request headers. Masking only covered variables declared as secrets in the pipeline definition, and this one had been assembled at runtime from two parts, so the masker did not recognise it.
+~~~
+## Action items
+| Action | Owner | Status |
+|---|---|---|
+| mask runtime-built tokens | platform infra | done |
+| move registry push to OIDC | platform infra | done |
+| lint for verbose flags | security engineering | open |
+?r sec-analyst-omar | Root cause | assembled at runtime | Why did the log masker miss the deploy credential?
+?r sre-sam | Timeline | 10:01 | At what time was the leaked registry token revoked?
++++ sec-postmortem-014
+## Detection
+The first signal was not an alert but a support ticket from a merchant who received a password reset they had not asked for. The failed-login graph had been elevated for forty minutes by then.
+~~~
+## Action items
+| Action | Owner | Status |
+|---|---|---|
+| per-account throttle | core payments | done |
+| second factor for payout changes | core payments | done |
+| breached password check | security engineering | open |
+
+## What we would do differently
+The alert on failed logins compared the rate with the same hour a week earlier, and the previous week had included a load test, so the threshold was far too high to fire. Baselines now exclude windows marked as tests. We also had no way to revoke sessions in bulk for a list of accounts and wrote that script during the incident, which cost most of an hour. The script is now part of the dashboard service, takes a file of account identifiers and records who ran it. Finally, customer support learned about the attack from merchants. The incident process now adds a support contact to the channel as soon as customer accounts may be involved, with a short plain-language note they can paste into replies.
+?d intern-excluded | Detection | support ticket | How did we first learn that the dashboard logins were being attacked?
+?d intern-excluded | What we would do differently | load test | Why did the failed login alert stay quiet during the attack?
++++ sec-postmortem-017
+## Timeline
+| Day | Event |
+|---|---|
+| 1 | policy change merged |
+| 20 | analyzer finding raised |
+| 20 | wildcard removed |
+| 23 | access logs reviewed |
+
+## Impact assessment
+Access logs showed reads only from our own roles during the window. The bucket holds payout files containing account numbers, so the outcome could have been severe.
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| organisation-wide deny of wildcard principals | done |
+| weekly bucket policy review | done |
+| analyzer findings page the security rota | open |
+?r sec-analyst-omar | Impact assessment | our own roles | Did any outside party read the payout files while the bucket was open?
++++ sec-postmortem-019
+## Timeline
+| UTC | Event |
+|---|---|
+| Tue 03:10 | lookalike package published |
+| Tue 07:45 | registry monitor raises it |
+| Tue 08:30 | name blocked at the proxy |
+
+## Root cause
+Internal package names were visible in a public error report, and the same names were unclaimed on the public registry.
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| register placeholder packages | done |
+| require hashes in lockfiles | done |
+| scrub names from public reports | open |
+?r sec-lead | Root cause | public error report | How did an outsider learn the names of our internal packages?
++++ sec-postmortem-021
+## Timeline
+| Day | Event |
+|---|---|
+| Mon | release with the new analytics helper |
+| Thu | privacy review spots tokens in URLs |
+| Thu | helper disabled and sessions revoked |
+
+## Detection
+A routine sampling of analytics events found long opaque strings in a field meant for page paths.
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| collector strips sensitive parameters | done |
+| lint rule against location serialisation | done |
+| purge stored events with the vendor | done |
+?d intern-excluded | Detection | page paths | What gave away that session tokens were flowing into analytics?
++++ sec-postmortem-023
+## Timeline
+| UTC | Event |
+|---|---|
+| Fri 16:00 | test instance created |
+| Mon 11:20 | scanner report received |
+| Mon 11:35 | instance removed |
+
+## Detection
+An external researcher reported it through the security mailbox.
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| SSO required at the ingress controller | done |
+| daily default-credential scan | done |
+| block manual ingress creation | open |
+?r sre-sam | Detection | external researcher | Who told us the test dashboards were open to the internet?
++++ sec-postmortem-026
+## Timeline
+| UTC | Event |
+|---|---|
+| 22:05 | first unexpected push prompt |
+| 22:19 | prompt approved |
+| 22:27 | engineer reports it |
+| 22:41 | laptop isolated |
+
+## Root cause
+Push approval without any challenge lets a tired person say yes to someone else's login.
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| number matching on all prompts | done |
+| hardware keys for production | in progress |
+| alert on repeated denied prompts | done |
+?d intern-excluded | Timeline | 22:19 | When did the engineer approve the malicious login prompt?
+?d intern-excluded | Action items | repeated denied prompts | What new alert did we add after the push fatigue attack?
++++ sec-postmortem-029
+## Timeline
+| Day | Event |
+|---|---|
+| 0 | unusual country seen in access logs |
+| 0 | key disabled |
+| 2 | partner confirms a leaked configuration file |
+
+## Detection
+Geographic anomaly reporting on partner traffic, introduced a month earlier.
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| expiry on partner keys | done |
+| named owner per partner integration | done |
+| source address allow lists | open |
+?d intern-excluded | Timeline | leaked configuration file | How did the partner say their key got out?
+?d intern-excluded | Action items | allow lists | Which partner key control is still outstanding?
++++ sec-postmortem-031
+## Timeline
+| UTC | Event |
+|---|---|
+| 13:02 | release exposes the handler |
+| 15:40 | noticed during a load test |
+| 15:58 | route blocked at the gateway |
+
+## Detection
+An engineer saw unfamiliar paths in the gateway access log.
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| admin port for profiling | done |
+| deny unknown public routes by default | done |
+| scan builds for side-effect imports | open |
+?d intern-excluded | Detection | unfamiliar paths | How was the exposed profiling endpoint spotted?
+?r sec-lead | Action items | side-effect imports | What follow-up about imports is still open after the gateway profiling exposure?
++++ sec-postmortem-034
+## Timeline
+| UTC | Event |
+|---|---|
+| 08:00 | snapshot shared for a migration |
+| 12:40 | posture scanner alerts |
+| 13:00 | sharing removed |
+
+## Detection
+The cloud posture scanner, which runs every four hours.
+~~~
+## Action items
+| Action | Status |
+|---|---|
+| organisation policy against public snapshots | done |
+| migration script uses account sharing | done |
+| shorten scan interval | open |
+?r sec-analyst-omar | Detection | every four hours | What found the publicly shared staging database copy, and how often does it run?
++++ infra-vault-operations
+## Scope
+Running the cluster itself. Rotating individual secrets is described in the rotation runbook.
+~~~
+## Health checks
+```sh
+vault operator raft list-peers
+vault status -format=json | jq .sealed
+```
+
+## Failure tolerance
+| Nodes lost | Effect |
+|---|---|
+| 1 or 2 | none, leader re-elected if needed |
+| 3 | writes stop, quorum lost |
+?d intern-excluded | Failure tolerance | quorum lost | What happens to the secret store when three of its nodes are gone?
+?d intern-excluded | Health checks | list-peers | How do I see the members of the secret store cluster?

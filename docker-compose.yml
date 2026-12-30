@@ -3,6 +3,7 @@ name: rbac-knowledge
 services:
   postgres:
     image: postgres:16-alpine
+    command: postgres -c max_connections=150
     environment: {POSTGRES_USER: kb, POSTGRES_PASSWORD: kb_local, POSTGRES_DB: openfga}
     ports: ["127.0.0.1:15432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
@@ -25,6 +26,11 @@ services:
       OPENFGA_AUTHN_METHOD: preshared
       OPENFGA_AUTHN_PRESHARED_KEYS: local-dev-key
       OPENFGA_PLAYGROUND_ENABLED: "false"
+      # With the defaults (pool 30 open/10 idle, 50 concurrent checks per batch) a burst on
+      # cold data starves the pool and checks hit the 3s deadline. Both limits are needed.
+      OPENFGA_DATASTORE_MAX_OPEN_CONNS: "80"
+      OPENFGA_DATASTORE_MAX_IDLE_CONNS: "80"
+      OPENFGA_MAX_CONCURRENT_CHECKS_PER_BATCH_CHECK: "10"
     ports: ["127.0.0.1:18080:8080"]
     depends_on: {openfga-migrate: {condition: service_completed_successfully}}
     healthcheck:

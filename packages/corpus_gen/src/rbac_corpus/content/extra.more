@@ -1,0 +1,308 @@
++++ rfc-047
+~~~
+## Consumer checklist
+Before subscribing, a consumer declares itself in the topic's ownership file so that a producer can see who would be affected by a change. It names an owner, what it does with each event and how long it can be down before someone notices. A consumer that only needs a current value should call the owning service instead of rebuilding state from events, which is harder to get right than it first appears and drifts silently when a message is skipped.
++++ rfc-083
+~~~
+## Operator tasks
+Operators do not edit batches. They can hold one, release it or regenerate it, and each action records a name and a reason. A held batch that nobody releases raises a ticket after an hour, because a forgotten hold looks the same to a merchant as a failed payout. Regeneration produces a new sequence number so that the bank cannot confuse the two files, and the superseded file is kept for audit.
++++ runbook-settlement-stuck
+~~~
+## What to record
+Note the batch date, the control total, the time of the upload and the time of each contact with the bank. The bank's operations staff will ask for the first two, and finance will ask for all of them when deciding whether to tell merchants. A screenshot of the exchange folder listing has resolved more than one disagreement about whether a file had arrived.
++++ rfc-072
+~~~
+## Testing workflows
+Workflows are tested with a time-skipping environment, so that a process which waits a week completes in milliseconds. Every change that alters the order of steps is replayed against recorded histories in CI, and a replay failure blocks the merge. Activities are tested separately against fakes of the systems they call, including the case where the call succeeds and the worker dies before recording it.
++++ onboard-code-review
+~~~
+## Keeping momentum
+Open drafts early when the direction is uncertain, and ask a specific question in the description. A reviewer asked whether an approach is sensible answers in minutes; one handed six hundred finished lines needs an afternoon and is reluctant to say that the approach is wrong. Stacked changes are welcome when each is coherent on its own.
++++ adr-004
+~~~
+## Failure behaviour
+When a broker is down, producers block for a bounded time and then fail the request rather than buffering without limit in memory. The outbox relay simply stops advancing and catches up afterwards. Consumers pause and resume from committed positions. None of this requires operator action unless a whole zone is lost, in which case leadership moves by itself and the capacity headroom absorbs it.
++++ infra-kubernetes-clusters
+~~~
+## Getting access
+Read access to a namespace comes with team membership. Write access in production is granted for a limited time against a ticket and is recorded. Nobody applies manifests by hand as a routine; the delivery tool does that from the repository, and a manual change is reverted shortly afterwards, which is worth knowing before you spend an hour wondering why your fix disappeared.
++++ runbook-tf-state-lock
+~~~
+## If it keeps happening
+Repeated stale locks mean pipelines are being cancelled mid-apply, often by a newer commit on the same branch. Configure the pipeline to queue rather than cancel for infrastructure stacks, and make sure the job timeout is longer than the slowest apply observed. A stack that routinely takes more than twenty minutes should be split.
++++ adr-015
+~~~
+## Cost and control
+Collectors are the one place where volume can be reduced without redeploying services, so changes to their configuration are reviewed by the observability owners and tested against a recording of real traffic. A mistake there can silently discard data from every service at once, which is why the configuration rolls out zone by zone.
++++ rfc-091
+~~~
+## Testing a change
+Validate locally with the same schema the sidecar uses, then watch the staging cell before production. A value that is syntactically valid can still be disastrous, so changes to timeouts, limits and pool sizes state the expected effect and the metric that would show it was wrong. Without that line a reviewer has nothing to check against.
++++ api-refunds
+~~~
+## Testing
+In test mode, refunds against special card numbers simulate delayed and failed submissions so that integrators can exercise those paths. A test refund never reaches a bank and settles after a short artificial delay. Integrations should be written against the events rather than against that delay, which is not representative.
++++ runbook-acquirer-timeouts
+~~~
+## After recovery
+Run the reconciliation job for the affected window before closing the incident, and confirm that no payment is left awaiting review. Capture the graphs of timeout rate and latency with their time range, since the dashboards keep fine detail for a short while only and the review often happens a week later.
++++ rfc-096
+~~~
+## Onboarding a region-pinned merchant
+The region is chosen at creation and cannot be changed by editing a field. Moving a merchant is a migration with its own plan, a freeze window and verification that nothing was left behind, including search indexes, exports and caches. Sales are told this before they promise a later change.
++++ rfc-077
+~~~
+## Audit of changes
+Every flip of a flag records who, when and why, and appears on the deployment timeline of the affected service. During an incident this is the first place to look for a change that was not a release. A flag that has been toggled repeatedly in a day is usually hiding a problem that needs a fix rather than a switch.
++++ api-merchant-onboarding
+~~~
+## Idempotent creation
+Creation accepts an idempotency header like other writes, which matters because a timed-out request that is blindly repeated would otherwise create a second merchant with the same legal name. Duplicates are not merged automatically and closing one requires a support ticket, so clients should always send the header.
++++ adr-012
+~~~
+## Who may apply
+Applying to production is limited to the pipeline; engineers can plan from their laptops with read-only credentials. This keeps the lock holder identifiable and means an interrupted apply leaves a log somewhere other than a closed terminal. The exception for emergencies is documented and each use is reviewed afterwards.
++++ rfc-061
+~~~
+## Limits of fidelity
+Previews run one replica of each service on shared nodes, so they say nothing about performance or about behaviour that depends on several replicas. They also lack the traffic that triggers races. Use them to review behaviour and interface changes, and use the load test environment for anything about speed.
++++ adr-018
+~~~
+## Storage and APIs
+Database columns are 64-bit integers paired with a three-letter currency column, and a constraint rejects a row with one but not the other. API schemas declare integers and reject decimals. Spreadsheets exported for finance are the only place amounts appear with a decimal point, produced by the same library.
++++ adr-025
+~~~
+## Failure handling
+If a connector stops, pages show older data with its timestamp and nothing else breaks. Restarting resumes from the last position. A source schema change that the connector cannot apply stops it deliberately rather than dropping the column, and the alert goes to the team that owns the source table.
++++ api-ledger-grpc
+~~~
+## Local development
+A fake ledger ships with the client library and enforces the same balancing and uniqueness rules in memory, so that tests in other services catch a bad posting without a database. It does not model latency or concurrency, and integration tests that care about either use a real instance.
++++ api-webhooks-admin
+~~~
+## Permissions
+Managing endpoints requires the developer role on the merchant account, and reading delivery logs requires at least support access. Secrets are never shown in logs or in the dashboard after creation. Changes appear in the audit trail with the acting user, including those made through the API with a key.
++++ adr-007
+~~~
+## Tooling
+Interface definitions live in one repository and generate clients for each language, so a hand-written client is a review finding. The gateway's external description is generated from the same definitions with annotations, which keeps documentation and behaviour from drifting. Breaking changes are caught by a check before merge.
++++ api-audit-export
+~~~
+## Verification
+Each export ends with a line giving the number of records and a digest of the preceding lines. A consumer should check both before loading, since a truncated download otherwise looks like a quiet period, which in a security log is exactly the wrong conclusion to draw.
++++ api-reporting
+~~~
+## Limits
+A report may cover at most one year, and very large ones are split into parts listed in a manifest. Columns are added at the end and never reordered, so parsers should select by header name. A job that fails states whether it is worth retrying; retrying one that failed on invalid input wastes a slot.
++++ adr-031
+~~~
+## Operating locally
+The development command creates streams and consumer groups on start, so a fresh checkout needs no setup. A dead letter stream that fills during development is usually a serialisation change applied to one side only; inspect one message, fix the code and clear the stream. Nothing in it is precious.
++++ adr-021
+~~~
+## Visibility
+The interface shows for each application the commit it is running and whether it matches the repository. An application that stays out of sync for more than fifteen minutes raises a ticket to its owner, since it usually means a manifest the cluster rejects rather than a slow rollout.
++++ adr-028
+~~~
+## Operating notes
+Operators see failed accounts in one list with the failing step. Retrying is per account and safe. Cancelling a run records a reason and leaves the account unbilled until someone starts it again, which a daily check reports so that it is not forgotten past the end of the period.
++++ sec-postmortem-017
+~~~
+## Notification
+No notification duty arose because logs showed no access from outside our organisation. That conclusion was written down with the evidence for it, including the period the logs cover, so that it can be re-examined if anything new appears.
++++ infra-terraform-modules
+~~~
+## Ownership
+Every module has a named owning team in its readme and in the code ownership file. A module without an owner is scheduled for removal, after its users are told, because an unowned module is one nobody will patch when a provider changes its behaviour.
++++ onboard-oncall-expectations
+~~~
+## Pager setup
+Install the paging application on your phone, allow critical alerts and send yourself a test page before your first shift. Add a second contact method. Check that the schedule export appears in your calendar so that you do not plan travel over your own week.
++++ sec-postmortem-019
+~~~
+## Communication
+Engineering was told the same day, with the package name and the command to check a lockfile. Nobody outside needed to be told, since nothing was installed. The registry was asked to remove the package and did so two days later.
++++ runbook-cert-expiry
+~~~
+## Prevention
+Every certificate is managed by the automation; one installed by hand has no renewal and will be forgotten. A weekly job lists certificates that did not come from the automation and opens a ticket for each, with the hostname and the expiry date.
++++ onboard-testing
+~~~
+## Speed
+A slow suite gets skipped. Tests that need a container share one per session, and anything over a few seconds is marked and reviewed. If you find yourself adding a sleep to make a test pass, the test is telling you about a missing signal in the code.
++++ onboard-secrets-basics
+~~~
+## Laptops
+Disk encryption and screen lock are mandatory and checked by the management tool. A lost or stolen laptop is reported at once, day or night, so that its sessions can be revoked. Do not wait to see whether it turns up.
++++ onboard-branching
+~~~
+## Small changes
+A change that can ship dark is merged in pieces: the data model first, then the code path behind a flag, then the switch. Each piece is reviewable in a few minutes and reversible on its own, which is worth the extra pull requests.
++++ infra-log-storage-costs
+~~~
+## Exceptions
+A temporary increase for an investigation is granted on request with an end date, after which the old budget applies again automatically. Permanent increases are reviewed quarterly together with what the data was actually used for.
++++ infra-network-segmentation
+~~~
+## Troubleshooting
+A blocked connection shows up as a timeout rather than a refusal, which misleads people into suspecting the service. Check the flow logs for a rejected entry between the two addresses before debugging the application, and request a rule change with that entry attached.
++++ sec-postmortem-023
+~~~
+## Impact assessment
+The instance held copies of operational dashboards with service names and traffic volumes, but no customer records and no credentials to data sources beyond read access to metrics, which were rotated anyway.
++++ onboard-costs
+~~~
+## Ask first
+Before creating anything large, such as a database or an accelerator instance, say so in the platform channel. It is often possible to share something that already exists, and the conversation takes less time than cleaning up.
++++ onboard-incident-roles
+~~~
+## Practice
+Each team runs a short exercise every quarter in which someone who has never commanded does so, with an experienced person beside them. The scenarios come from past reviews, which keeps them realistic.
++++ onboard-observability-intro
+~~~
+## Alert hygiene
+When an alert is wrong, change it or delete it. Silencing the same alert every week teaches everyone to ignore it, including on the day it is right.
++++ infra-vault-operations
+~~~
+## Break glass
+A sealed envelope procedure exists for the case where the identity provider is unavailable. Its use pages security engineering, and the credential is replaced afterwards whether or not it was actually used.
++++ runbook-ledger-freeze
+~~~
+## Communication
+Announce the freeze with the ticket number in the payments and finance channels, and announce the thaw the same way, so that nobody investigates the resulting errors as a separate incident.
++++ runbook-dns
+~~~
+## Do not
+Do not restart all resolver pods at once to clear an error burst; in-flight lookups fail together and the retry surge makes the next minute worse than the problem.
++++ runbook-clickhouse-lag
+~~~
+## Communication
+Tell the owners of merchant-facing pages that figures are behind and since when, so that support can explain missing recent payments.
++++ sec-postmortem-031
+~~~
+## Impact assessment
+The gateway holds request headers and bodies briefly in memory, so a heap profile taken at the right moment could have contained them. Access logs show no download of a profile by any outside address.
++++ sec-postmortem-029
+~~~
+## Notification
+The merchants whose records were read were informed with the list of fields involved and the dates, after legal review of the wording.
++++ sec-postmortem-034
+~~~
+## Follow-up
+The migration was repeated using account-to-account sharing, and the runbook for database migrations now includes that method as the only documented one.
++++ sec-postmortem-026
+~~~
+## Impact assessment
+Session logs show no access to production systems from the attacker's address between approval and isolation.
++++ rfc-089
+~~~
+## Data used by the model
+The model looks at dispute rate, refund rate, account age and the gap between sale and delivery. Merchants are not told their score. A change to the inputs is reviewed by core payments before it affects any hold.
++++ rfc-031
+~~~
+## Operating the mesh
+The control plane is upgraded before the proxies, one minor version at a time, and a restart rolls new proxies in. A proxy failure affects only its own pod and shows as that pod's success rate falling.
++++ rfc-019
+~~~
+## Dispatcher internals
+A single worker pool served every merchant, so one slow receiver delayed all the others, and the only remedy was to disable that endpoint by hand until it answered again.
++++ rfc-036
+~~~
+## Observing lag
+Replica lag is exported per region and drawn on the database dashboard next to the share of reads that fell back to the primary, which rises when a replica falls behind.
++++ orbit/rfc-007
+~~~
+## What replaced the limit
+The flat per organisation cap was the only protection, and it was too low for large customers and too high for free ones, which fed both kinds of complaint.
++++ orbit/rfc-049
+~~~
+## Keys and identities
+Identity comes from the pipeline's short-lived token, so there is no private key to store or leak. The certificate issued for a signature expires within minutes, and the log entry proves when it was used.
++++ orbit/rfc-053
+~~~
+## Viewer behaviour
+The viewer follows the tail by default and stops following when the user scrolls up. Very long logs are paged from storage, and search runs on the server so that the browser does not load everything.
++++ orbit/orbit-adr-005
+~~~
+## Backups
+The primary ships its change log to object storage continuously, so a database can be restored to a recent moment without depending on any replica.
++++ orbit/orbit-adr-008
+~~~
+## Cache safety
+Remote cache entries are written only by the main branch pipeline and read by everyone, so a developer's machine cannot poison a result that CI will reuse.
++++ orbit/orbit-adr-011
+~~~
+## Staffing
+Two engineers pair on every router change until both can carry it alone, and the design notes record why each unusual behaviour exists.
++++ orbit/orbit-welcome
+~~~
+## Tools you will need
+Rust and Node toolchains are pinned in the repository. Run the setup script and it installs matching versions without touching your system ones.
++++ orbit/orbit-style
+~~~
+## Dependencies
+A new dependency is reviewed for maintenance, licence and size. The router has a much shorter allowed list than the dashboard.
++++ orbit/orbit-release-notes
+~~~
+## Versioning
+The command line follows semantic versioning; a change that breaks scripts is a major release even if small.
++++ orbit/orbit-incidents-101
+~~~
+## Declaring early
+Declare when in doubt. Closing an incident that turned out to be nothing costs a minute; starting one an hour late costs much more.
++++ orbit/orbit-devloop
+~~~
+## Known gaps
+Scheduled triggers and custom domains cannot be exercised locally. Deploy to the sandbox environment for those.
++++ orbit/orbit-runbook-cache-storm
+~~~
+## Afterwards
+Record which change altered the keys and whether it was announced; most storms follow an image update nobody expected to matter.
++++ orbit/orbit-runbook-logrelay
+~~~
+## Do not
+Do not restart runners to clear their buffers. The buffered lines exist only there and would be lost.
++++ orbit/orbit-runbook-origin
+~~~
+## Afterwards
+Check whether coalescing should stay on for the affected store, and record the decision.
++++ orbit/orbit-runbook-db
+~~~
+## After promotion
+Point writers at the new primary, watch replica positions converge and rebuild the old node before it rejoins.
++++ orbit/orbit-sec-postmortem-002
+~~~
+## Detection gap
+Nothing alerted; a customer noticed. Artifact reads across organisations are now logged and checked, since any such read is by definition a fault.
++++ orbit/orbit-sec-postmortem-004
+~~~
+## Impact on others
+Other builds on the same host were unaffected, and the host was drained and reimaged as a precaution.
++++ orbit/orbit-sec-postmortem-006
+~~~
+## Detection
+A scheduled review of trust policies, introduced that quarter.
++++ orbit/orbit-sec-rotation
+~~~
+## Records
+The security log entry gives the old and new identifiers, the operator and the time.
++++ orbit/orbit-sec-threat-runners
+~~~
+## Review
+The model is revisited when the isolation technology or the network layout changes.
++++ orbit/orbit-infra-artifact-gc
+~~~
+## Exemptions
+A project can pin an artifact, which exempts it until unpinned.
++++ orbit/orbit-runbook-artifact-gc
+~~~
+## Records
+Note the space freed and the projects most affected, so owners are not surprised.
++++ orbit/orbit-api-logs
+~~~
+## Retention note
+How far back a query can reach depends on the log retention in force, not on this interface.
++++ orbit/orbit-runbook-dns
+~~~
+## Records
+Save the samples and the vendor ticket number with the incident.

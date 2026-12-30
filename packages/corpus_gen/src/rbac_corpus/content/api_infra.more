@@ -1,0 +1,251 @@
++++ api-payments-create
+## Authentication example
+```sh
+curl https://api.meridian.example/v2/payments \
+  -H "Authorization: Bearer $SECRET_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"amount_minor": 1299, "currency": "EUR", "source": "tok_4f9a"}'
+```
+~~~
+## Field reference
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| amount_minor | int64 | yes | smallest currency unit |
+| currency | string | yes | ISO 4217 |
+| source | string | yes | token or saved method |
+| capture_mode | string | no | automatic or manual |
+| statement_descriptor | string | no | at most 22 characters |
+
+## Asynchronous outcomes
+A 201 means the authorisation succeeded at that moment. Capture, settlement and disputes arrive later as events. When the acquirer is slow the call can end with the payment still undecided; the response then carries status `PENDING_REVIEW` and the final result follows by webhook. Do not create a second payment in that case. The retry behaviour behind the scenes is a platform matter and is not configurable by callers of this endpoint.
++++ api-refunds
+## Example
+```http
+POST /v2/payments/pay_55/refunds
+Idempotency-Key: 6f1c
+{"amount_minor": 500}
+```
+~~~
+## Errors
+| Code | Meaning |
+|---|---|
+| ERR_REFUND_EXCEEDS_CAPTURE | total would pass the captured amount |
+| ERR_REFUND_WINDOW_CLOSED | too long since capture |
+| ERR_REFUND_NOT_CAPTURED | void the authorisation instead |
+
+## Retry behaviour
+Submission to the acquirer uses `refunds.retry.max_attempts`, set to 4, with backoff from 3 seconds. A refund that still fails stays `pending` and is retried by a daily sweep.
++++ api-ledger-grpc
+## Usage
+Only the payments, refunds and settlement services may post. Everyone else reads balances.
+~~~
+## Messages
+```proto
+message PostRequest {
+  string source_ref = 1;
+  repeated Posting postings = 2;
+}
+message BalanceReply {
+  int64 amount_minor = 1;
+  bool stale = 2;
+}
+```
+
+## Status codes
+| Code | When |
+|---|---|
+| INVALID_ARGUMENT | postings do not balance |
+| FAILED_PRECONDITION | writes are frozen |
+| UNAVAILABLE | retry with backoff |
++++ api-merchant-onboarding
+## Example
+```json
+{"legal_name": "Kettle Works BV", "country": "NL", "risk_tier": "standard"}
+```
+~~~
+## Lifecycle
+| State | Payments accepted | Next |
+|---|---|---|
+| pending_kyb | no | active or rejected |
+| active | yes | suspended |
+| suspended | no | active or closed |
+
+## Errors
+`ERR_MERCHANT_SUSPENDED` is returned for a suspended account and is distinct from the inactive state of a new one: suspension needs a human review to lift, while a new account only waits for verification.
++++ api-webhooks-admin
+## Example
+```sh
+curl -X POST https://api.meridian.example/v2/webhook_endpoints \
+  -d url=https://shop.example/hooks -d events=payment.captured
+```
+~~~
+## Endpoint states
+| State | Meaning |
+|---|---|
+| enabled | receiving events |
+| failing | recent errors, still tried |
+| disabled | switched off after repeated failure or by you |
+
+## Errors
+`ERR_ENDPOINT_LIMIT` when the maximum number of endpoints is reached, and `ERR_ENDPOINT_URL_REJECTED` for addresses that are not publicly reachable over TLS.
++++ api-audit-export
+## Example
+```sh
+curl -X POST /v1/audit/exports -d '{"from": "2026-03-01", "to": "2026-03-31"}'
+```
+~~~
+## Errors
+| Code | Meaning |
+|---|---|
+| ERR_EXPORT_RANGE | range longer than allowed |
+| ERR_EXPORT_BUSY | another export is running |
+
+## Ordering
+Lines are ordered by `at` and then by `actor`. Events still in flight when the job starts may be missing, so overlap consecutive ranges by a day and remove duplicates.
++++ api-reporting
+## Example
+```json
+{"type": "payouts", "from": "2026-01-01", "to": "2026-01-31", "format": "csv"}
+```
+~~~
+## Job states
+`queued`, `running`, `ready`, `failed`. Poll no more than once every five seconds, or subscribe to the `reports.job.ready` event.
+
+## Errors
+`ERR_REPORT_RANGE` means the dates are invalid. It is not the same as the busy condition, which clears by itself when a running job finishes.
++++ infra-kubernetes-clusters
+## Purpose
+What runs where, and the defaults every service inherits.
+~~~
+## Defaults
+| Setting | Value |
+|---|---|
+| internal call deadline | 2 seconds by default |
+| pod disruption budget | one unavailable |
+| topology spread | across three zones |
+
+## Deployment requirements
+```yaml
+resources:
+  requests: {cpu: 250m, memory: 256Mi}
+  limits: {memory: 512Mi}
+```
+Every workload declares requests and a memory limit. CPU limits are omitted on purpose, because throttling caused latency spikes that looked like network problems.
++++ infra-terraform-modules
+## Purpose
+How infrastructure code is shared without one team's change surprising another.
+~~~
+## Module pinning
+```hcl
+module "queue" {
+  source = "git::ssh://git.example/modules.git//sqs?ref=v3.4.1"
+}
+```
+
+## Required inputs
+| Input | Why |
+|---|---|
+| owner | paging and cost |
+| service | tagging |
+| environment | guards destructive defaults |
+
+A nightly plan reports differences; it never applies them.
++++ infra-log-retention
+## Purpose
+How application logs travel and how to find them.
+~~~
+## Querying
+```logql
+{namespace="payments", app="api"} |= "ERR_PG_POOL_EXHAUSTED" | json
+```
+
+## Limits
+| Limit | Value |
+|---|---|
+| line size | 64 KB |
+| query range | 7 days per request |
+| streams per tenant | 10000 |
+
+Audit events are not application logs and follow the secret store and audit export documents instead.
++++ infra-log-storage-costs
+## Purpose
+Keep telemetry spend proportional to its usefulness.
+~~~
+## Agent rules
+```toml
+[transforms.drop_debug]
+type = "filter"
+condition = '.level != "debug"'
+```
+
+## Where the money goes
+| Signal | Share |
+|---|---|
+| logs | 58 percent |
+| metrics | 27 percent |
+| traces | 15 percent |
++++ infra-db-backups
+## Purpose
+Every PostgreSQL cluster meets the same recovery standard, whatever team owns it.
+~~~
+## Restore command
+```sh
+pgbackrest --stanza=ledger --type=time --target="2026-02-01 09:00:00+00" restore
+```
+
+## Targets
+| Measure | Target |
+|---|---|
+| recovery point | 5 minutes |
+| recovery time | 2 hours |
+
+These targets concern restoring from backup. Promoting a standby is faster and has its own numbers in the replica design.
++++ infra-ci-runners
+## Purpose
+Build capacity that leaves nothing behind between jobs.
+~~~
+## Runner sizes
+| Label | CPU | Memory | Job timeout |
+|---|---|---|---|
+| small | 2 | 4Gi | 15 minutes |
+| large | 8 | 16Gi | 60 minutes |
+
+## Workflow example
+```yaml
+jobs:
+  test:
+    runs-on: large
+    permissions: {id-token: write}
+```
++++ infra-network-segmentation
+## Purpose
+Limit what a compromised workload can reach.
+~~~
+## Allowed flows
+| From | To | Port |
+|---|---|---|
+| edge | application | 443 |
+| application | data | 5432 |
+| gateway | card zone | 8443 |
+
+## Rule example
+```hcl
+resource "aws_security_group_rule" "gateway_to_cards" {
+  from_port = 8443
+  to_port   = 8443
+  protocol  = "tcp"
+}
+```
++++ infra-capacity-planning
+## Purpose
+Know months ahead when a tier will run out.
+~~~
+## Planning inputs
+| Input | Source |
+|---|---|
+| peak request rate | gateway metrics |
+| queue backlog | broker metrics |
+| storage growth | database size history |
+
+## Event storage assumption
+Event topics are set to keep 3 days of data, and the broker disk forecast depends on that setting. Changing that number changes the disk order for the next year, so it is revisited together with the growth rate.

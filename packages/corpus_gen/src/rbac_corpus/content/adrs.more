@@ -1,0 +1,164 @@
++++ adr-001
+## Options considered
+| Option | Serialisable transactions | Team experience | Verdict |
+|---|---|---|---|
+| PostgreSQL | yes | high | chosen |
+| MySQL | yes, with caveats | low | rejected |
+| Document store | per document only | low | rejected |
+
+## Forces
+The ledger must never lose an acknowledged write and must be explainable to auditors with ordinary SQL. Operational familiarity counted for more than theoretical scale, because the failure that hurts most is the one nobody on call understands at three in the morning.
+~~~
+## How to apply
+New services that hold money use the same major version and the same backup standard. A service that only caches or projects ledger data may choose another store, provided it can be rebuilt from the journal. Connection settings are not chosen per service: they go through pgbouncer in transaction mode, which rules out session-level features such as advisory session locks and prepared statements held across transactions.
++++ adr-004
+## Options considered
+| Option | Replay | Ordering | Operations |
+|---|---|---|---|
+| Kafka | yes | per partition | we run it |
+| SQS | no | FIFO queues only | managed |
+| RabbitMQ | no | per queue | we run it |
+
+## Scope
+This applies to domain events that more than one service reads. Point-to-point work queues keep using the queue interface described in the local queue record.
+~~~
+## Guidance for producers
+```properties
+acks=all
+enable.idempotence=true
+compression.type=zstd
+```
+A producer that relaxes `acks` can lose events during a broker restart, which is why the setting is fixed in the shared library.
++++ adr-007
+## Options considered
+| Option | Typed | Partner friendliness |
+|---|---|---|
+| gRPC everywhere | yes | poor |
+| REST everywhere | no | good |
+| gRPC inside, REST outside | yes | good |
+~~~
+## Deadline propagation
+```go
+ctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+defer cancel()
+```
+The remaining time travels with the request, so a service deep in a chain must not start a fresh timer. Ledger balance reads set a tighter value of their own.
++++ adr-009
+## Options considered
+Optimistic concurrency with retries was tried first; under a busy merchant most transactions aborted and retried, which made latency worse. A distributed lock added a dependency whose failure would stop all processing. Partitioning gives ordering for free because one consumer owns one partition at a time.
+
+## Forces
+Ordering matters only within a merchant. Across merchants we want as much parallelism as the hardware allows.
+~~~
+## Operational notes
+| Metric | Healthy | Investigate |
+|---|---|---|
+| partition_lag | under 100 | over 1000 |
+| rebalance_count per hour | 0 to 2 | over 10 |
+
+Changing the number of partitions moves merchants between consumers and is treated as a planned migration, never an incident action.
++++ adr-012
+## Options considered
+| Option | Locking | Extra infrastructure |
+|---|---|---|
+| S3 with DynamoDB | yes | one table |
+| Hosted Terraform service | yes | vendor |
+| Git-committed state | no | none |
+
+## Forces
+State contains secrets, so it cannot live in a repository, and two pipelines must never write at once.
+~~~
+## Backend block
+```hcl
+terraform {
+  backend "s3" {
+    bucket         = "meridian-tfstate"
+    dynamodb_table = "tf-locks"
+    encrypt        = true
+  }
+}
+```
+Each stack uses its own key so that a lock on one environment does not block another.
++++ adr-015
+## Options considered
+Keeping the three vendor SDKs meant three sets of context propagation that did not agree, so a trace broke at every boundary. Writing our own abstraction over them would have been a fourth thing to maintain.
+
+## Forces
+Instrumentation lives in application code and is expensive to change, while the choice of backend changes every couple of years.
+~~~
+## Collector sketch
+```yaml
+receivers: {otlp: {protocols: {grpc: {}}}}
+processors: {tail_sampling: {}, batch: {}}
+exporters: {prometheusremotewrite: {}, loki: {}}
+```
+Sampling decisions are made in the collector. The percentages are part of the telemetry guide, not of this record.
++++ adr-018
+## Options considered
+| Option | Exact | Cross-language |
+|---|---|---|
+| float64 | no | yes |
+| decimal type | yes | inconsistent |
+| int64 minor units | yes | yes |
+
+## Forces
+Amounts cross Go, Python, SQL and JSON. JSON numbers lose precision above two to the fifty-third, so the API also rejects amounts above its documented maximum.
+~~~
+## Usage
+```go
+price := money.New(1299, money.EUR)
+total, err := price.Add(shipping) // fails on currency mismatch
+```
+Adding two currencies returns `ERR_CURRENCY_MISMATCH`; conversion is always an explicit ledger operation with its own entry.
++++ adr-021
+## Options considered
+Pushing from CI with cluster credentials meant every pipeline held the keys to production. A pull model keeps credentials inside the cluster and makes the repository the record of what should be running.
+~~~
+## Application definition
+```yaml
+spec:
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+```
+
+| Environment | Sync | Who approves |
+|---|---|---|
+| staging | automatic | nobody |
+| production | automatic | the pull request reviewer |
+| ledger | manual | core payments lead |
++++ adr-025
+## Options considered
+A read replica of PostgreSQL would have absorbed some load but aggregations over a year of payments still took minutes. A warehouse with hourly loads was too stale for merchant-facing pages.
+~~~
+## Table shape
+```sql
+CREATE TABLE payments_read (
+  merchant_id String, captured_at DateTime, amount_minor Int64, version UInt64
+) ENGINE = ReplacingMergeTree(version) ORDER BY (merchant_id, captured_at);
+```
+Readers must tolerate duplicate rows until a merge runs, so queries use `FINAL` or aggregate by the latest version. Nothing that moves money may read from this store.
++++ adr-028
+## Options considered
+Splitting the job into shards would have shortened it but kept the property that hurt: one failure meant starting again. Adding checkpoints by hand amounted to writing a worse workflow engine.
+~~~
+## Comparison after migration
+| Measure | Old job | Workflows |
+|---|---|---|
+| Longest unit of rework | whole night | one account |
+| Operator action on failure | rerun all | none, automatic |
+| Visibility | one log file | per-account history |
++++ adr-031
+## Options considered
+| Option | Runs offline | Behaves like production |
+|---|---|---|
+| Redis Streams | yes | close |
+| SQS emulator | yes | partial |
+| In-memory queue | yes | no |
+~~~
+## Interface
+```python
+class Queue(Protocol):
+    def publish(self, topic: str, body: bytes) -> None: ...
+    def consume(self, topic: str) -> Iterator[Message]: ...
+```
+Domain events still go to Kafka. This interface is for work queues only, where each message is handled once by one worker.

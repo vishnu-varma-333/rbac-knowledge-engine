@@ -2,13 +2,17 @@
 name = "rbac-knowledge-engine"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["rbac-authz"]
+dependencies = ["rbac-authz", "rbac-domain", "rbac-parsing", "rbac-corpus", "rbac-ingest"]
 
 [tool.uv.workspace]
-members = ["packages/*"]
+members = ["packages/*", "apps/*"]
 
 [tool.uv.sources]
 rbac-authz = { workspace = true }
+rbac-domain = { workspace = true }
+rbac-parsing = { workspace = true }
+rbac-corpus = { workspace = true }
+rbac-ingest = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -33,13 +37,13 @@ select = ["E", "F", "I", "UP", "B", "S", "SIM", "ASYNC", "RUF"]
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["packages", "evals"]
+files = ["packages", "apps", "evals"]
 plugins = ["pydantic.mypy"]
 explicit_package_bases = true
-mypy_path = ["packages/authz/src", "evals"]
+mypy_path = ["packages/authz/src", "packages/domain/src", "packages/parsing/src", "packages/corpus_gen/src", "apps/ingest_worker/src", "evals"]
 
 [tool.pytest.ini_options]
-testpaths = ["packages", "evals"]
+testpaths = ["packages", "apps", "evals"]
 addopts = "--import-mode=importlib -m 'not integration'"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
