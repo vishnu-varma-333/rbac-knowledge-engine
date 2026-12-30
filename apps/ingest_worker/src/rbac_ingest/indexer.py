@@ -22,12 +22,11 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 from rbac_domain import Chunk, DocumentSource, IngestState
+from rbac_index.embed import Embedder, Embedding
+from rbac_index.registry import DocumentRow, DocumentSession, Registry
+from rbac_index.store import ACTIVE, SUPERSEDED, VectorStore
 
-from rbac_ingest.embed import Embedder, Embedding
-from rbac_ingest.registry import DocumentRow, DocumentSession, Registry
-from rbac_ingest.store import ACTIVE, SUPERSEDED, VectorStore
-
-INDEX_FORMAT = "1"
+INDEX_FORMAT = "2"
 """Bump when the payload or the embedded text changes shape."""
 
 log = logging.getLogger("rbac_ingest")
@@ -54,6 +53,25 @@ class IngestResult:
 def embedding_text(chunk: Chunk) -> str:
     """The headings give a chunk its context; some chunks are nothing but a heading."""
     return "\n".join([" > ".join(chunk.heading_path), chunk.text]).lstrip("\n")
+
+
+def without_bare_headings(chunks: Sequence[Chunk]) -> list[Chunk]:
+    """Drop a chunk that is only a heading line which other chunks already carry.
+
+    It has no content of its own, yet matches queries that echo the title and takes a
+    result slot from a chunk that could answer them.
+    """
+    paths = [c.heading_path for c in chunks]
+
+    def bare(chunk: Chunk) -> bool:
+        text, path = chunk.text.strip(), chunk.heading_path
+        return (
+            text.startswith("#")
+            and "\n" not in text
+            and any(len(p) > len(path) and p[: len(path)] == path for p in paths)
+        )
+
+    return [c for c in chunks if not bare(c)]
 
 
 class Indexer:
@@ -320,4 +338,4 @@ class Indexer:
             raise IngestRejected("duplicate chunk_id")
         if any(c.text != doc.content[c.start_char : c.end_char] for c in chunks):
             raise IngestRejected("chunk text does not match its source span")
-        return chunks
+        return without_bare_headings(chunks)

@@ -14,6 +14,8 @@ CREATE TABLE {table} (
     chunk_count        integer     NOT NULL DEFAULT 0,
     -- Kept by a tombstone: a deleted document that is itself superseded still supersedes.
     supersedes_doc_id  text,
+    -- Whether a live document supersedes this one. Correct in every state: readers rely on it.
+    superseded         boolean     NOT NULL DEFAULT false,
     -- Documents whose payload status may lag the registry after a commit.
     pending_status     text[]      NOT NULL DEFAULT ARRAY[]::text[],
     error              text,

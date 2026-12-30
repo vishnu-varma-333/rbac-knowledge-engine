@@ -14,6 +14,7 @@ import pytest
 from psycopg import sql
 from qdrant_client import AsyncQdrantClient
 from rbac_domain import Chunk, DocumentSource, IngestState, Tier
+from rbac_index import DEFAULT_DSN, DEFAULT_QDRANT, Served
 from rbac_ingest import (
     DocumentRow,
     Embedding,
@@ -23,7 +24,6 @@ from rbac_ingest import (
     QdrantStore,
     Registry,
 )
-from rbac_ingest.__main__ import DEFAULT_DSN, DEFAULT_QDRANT
 
 
 class Crash(BaseException):
@@ -100,9 +100,9 @@ class MemoryRegistry:
     async def keys(self) -> list[tuple[str, str]]:
         return sorted(self.rows)
 
-    async def servable(self, tenant_id: str, doc_ids: Iterable[str]) -> dict[str, str]:
+    async def servable(self, tenant_id: str, doc_ids: Iterable[str]) -> dict[str, Served]:
         rows = (self.rows.get((tenant_id, doc_id)) for doc_id in doc_ids)
-        return {r.doc_id: r.served_key for r in rows if r and r.served_key}
+        return {r.doc_id: Served(r.served_key, r.superseded) for r in rows if r and r.served_key}
 
     @asynccontextmanager
     async def document(self, tenant_id: str, doc_id: str) -> AsyncIterator["MemorySession"]:
@@ -176,6 +176,7 @@ class MemorySession:
             error=None,
             revision=await self._unfinished_revision(revision),
         )
+        await self.refresh([self.key[1]])
 
     async def commit(
         self,
@@ -211,16 +212,21 @@ class MemorySession:
             revision=await self._revision(revision),
         )
         self._update(pending_status=sorted({*row.pending_status, *affected}))
-        await self.refresh(await self.chain(affected))
+        await self.refresh({self.key[1], *await self.chain(affected)})
 
     async def refresh(self, doc_ids: Iterable[str]) -> dict[str, bool]:
         flags: dict[str, bool] = {}
         for doc_id in sorted(set(doc_ids)):
             flags[doc_id] = await self.is_superseded(doc_id)
             row = self.registry.rows.get((self.key[0], doc_id))
-            if row and row.state in (IngestState.INDEXED, IngestState.SUPERSEDED):
+            if row is None:
+                continue
+            state = row.state
+            if state in (IngestState.INDEXED, IngestState.SUPERSEDED):
                 state = IngestState.SUPERSEDED if flags[doc_id] else IngestState.INDEXED
-                self.registry.rows[(self.key[0], doc_id)] = replace(row, state=state)
+            self.registry.rows[(self.key[0], doc_id)] = replace(
+                row, state=state, superseded=flags[doc_id]
+            )
         return flags
 
     async def synced(self) -> None:
@@ -236,6 +242,7 @@ class MemorySession:
             error=error,
             revision=await self._unfinished_revision(revision),
         )
+        await self.refresh([self.key[1]])
 
 
 class CountingEmbedder(FakeEmbedder):
@@ -344,7 +351,7 @@ class World:
         return [
             p
             for p in await self.points(doc_id, tenant)
-            if (p.payload or {})["index_key"] == keys.get(doc_id)
+            if (p.payload or {})["index_key"] == getattr(keys.get(doc_id), "index_key", None)
         ]
 
     async def anchors(self, doc_id: str = "rfc-1", tenant: str = "alpha") -> list[str]:

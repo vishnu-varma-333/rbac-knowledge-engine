@@ -4,8 +4,9 @@ import re
 from typing import Any
 
 import pytest
-from rbac_domain import IngestState, Tier
+from rbac_domain import Chunk, IngestState, Tier
 from rbac_ingest import FakeEmbedder, IngestRejected
+from rbac_ingest.indexer import without_bare_headings
 
 PAYLOAD_KEYS = {
     "tenant_id",
@@ -309,7 +310,8 @@ async def test_same_ids_in_two_tenants_never_mix(world: Any) -> None:
     after = await world.points(tenant="beta")
     assert sorted(before, key=lambda p: p.id) == sorted(after, key=lambda p: p.id)
     assert await world.state("rfc-1", "beta") is IngestState.INDEXED
-    assert await world.registry.servable("beta", ["rfc-1", "rfc-2"]) == {
+    served = await world.registry.servable("beta", ["rfc-1", "rfc-2"])
+    assert {doc_id: entry.index_key for doc_id, entry in served.items()} == {
         d: world.indexer.index_key(world.doc(d, tenant="beta")) for d in ("rfc-1", "rfc-2")
     }
 
@@ -511,3 +513,69 @@ async def test_recreated_collection_is_refilled(world: Any) -> None:
     assert await world.state() is IngestState.PENDING_INGEST
     assert (await world.indexer.ingest(world.doc())).outcome is IngestState.INDEXED
     assert len(await world.served()) == 2
+
+
+def test_a_bare_heading_is_not_indexed_when_its_sections_carry_it() -> None:
+    def chunk(text: str, *path: str) -> Chunk:
+        return Chunk(
+            chunk_id=text,
+            tenant_id="t",
+            doc_id="d",
+            section_anchor="a",
+            heading_path=path,
+            ordinal=0,
+            text=text,
+            start_char=0,
+            end_char=len(text),
+            start_line=1,
+            end_line=1,
+        )
+
+    title, section = chunk("# Title", "Title"), chunk("## Why\nbecause", "Title", "Why")
+    lonely = chunk("## Empty", "Title", "Empty")
+    assert without_bare_headings([title, section, lonely]) == [section, lonely]
+
+
+async def test_the_superseded_flag_is_right_in_every_row_state(world: Any) -> None:
+    async def flag(doc_id: str = "old") -> bool:
+        row = await world.registry.get("alpha", doc_id)
+        assert row is not None
+        return bool(row.superseded)
+
+    ix = world.indexer
+    await ix.ingest(world.doc("new", supersedes="old"))
+    # The superseded document arrives afterwards: a failure first, then the real thing.
+    world.faults.arm("parse", RuntimeError)
+    await ix.ingest(world.doc("old"))
+    assert await flag()
+    await ix.ingest(world.doc("old"))
+    assert await flag()
+    assert (await world.registry.servable("alpha", ["old"]))["old"].superseded
+
+    # A failed edit keeps the old version served, still superseded.
+    world.faults.arm("embed", RuntimeError)
+    await ix.ingest(world.doc("old", "changed"))
+    assert await flag()
+
+    # Superseding a document whose own write is unfinished.
+    await ix.delete("alpha", "new")
+    assert not await flag()
+    world.faults.arm("after:store.upsert", RuntimeError)
+    await ix.ingest(world.doc("old", "again"))
+    await ix.ingest(world.doc("newer", supersedes="old"))
+    assert await world.state("old") is IngestState.INGEST_FAILED
+    assert (await world.registry.servable("alpha", ["old"]))["old"].superseded
+
+    await ix.delete("alpha", "old")
+    assert await flag()
+    await ix.delete("alpha", "newer")
+    assert not await flag()
+
+
+async def test_the_registry_is_right_when_payload_statuses_are_not(world: Any) -> None:
+    await world.indexer.ingest(world.doc("old"))
+    world.faults.arm("before:store.set_status", ConnectionError)
+    result = await world.indexer.ingest(world.doc("new", supersedes="old"))
+    assert result.warning
+    assert await world.statuses("old") == {"ACTIVE"}
+    assert (await world.registry.servable("alpha", ["old"]))["old"].superseded

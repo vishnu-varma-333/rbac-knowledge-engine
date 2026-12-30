@@ -11,6 +11,7 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import class_row
+from psycopg_pool import AsyncConnectionPool
 from rbac_domain import IngestState
 
 
@@ -30,6 +31,16 @@ class DocumentRow:
     created_at: datetime
     updated_at: datetime
     indexed_at: datetime | None
+    superseded: bool = False
+
+
+@dataclass(frozen=True)
+class Served:
+    """What a reader may use of one document."""
+
+    index_key: str
+    superseded: bool
+    """Decided here, not by the point payload, which can lag behind a commit."""
 
 
 class DocumentSession(Protocol):
@@ -71,7 +82,10 @@ class DocumentSession(Protocol):
         """Atomically stop serving the document and remember that it was deleted."""
 
     async def refresh(self, doc_ids: Iterable[str]) -> dict[str, bool]:
-        """Bring INDEXED/SUPERSEDED states up to date; returns whether each is superseded."""
+        """Bring the superseded flag and INDEXED/SUPERSEDED states up to date.
+
+        Returns whether each is superseded.
+        """
 
     async def synced(self) -> None:
         """The payloads of everything in pending_status now match the registry."""
@@ -93,12 +107,13 @@ class Registry(Protocol):
     async def keys(self) -> list[tuple[str, str]]:
         """(tenant_id, doc_id) of every row, tombstones included."""
 
-    async def servable(self, tenant_id: str, doc_ids: Iterable[str]) -> dict[str, str]:
-        """{doc_id: served_key} for the documents of this tenant that may be served.
+    async def servable(self, tenant_id: str, doc_ids: Iterable[str]) -> dict[str, Served]:
+        """{doc_id: Served} for the documents of this tenant that may be served.
 
         Contract for every reader of the index: a point is only part of the knowledge base
-        if its payload index_key equals the served_key returned here for its doc_id. Drop
-        all others, including every point of a doc_id that is absent from the result. Call
+        if its payload index_key equals the index_key returned here for its doc_id. Drop
+        all others, including every point of a doc_id that is absent from the result, and
+        treat a document as superseded when this says so, whatever its payload says. Call
         it after fetching candidates. The index also holds points that are not yet or no
         longer current, and their text must never be reranked, quoted or returned.
         """
@@ -116,6 +131,13 @@ class PostgresRegistry:
         self._prefix = prefix
         self._table = sql.Identifier(f"{prefix}_documents")
         self._migrations = sql.Identifier(f"{prefix}_migrations")
+        # For servable() only, which runs on every search. Opened on first use.
+        self._reads = AsyncConnectionPool(
+            dsn, min_size=1, max_size=8, timeout=5, open=False, kwargs={"autocommit": True}
+        )
+
+    async def close(self) -> None:
+        await self._reads.close()
 
     async def _connect(self) -> psycopg.AsyncConnection:
         return await psycopg.AsyncConnection.connect(self._dsn, autocommit=True)
@@ -123,7 +145,7 @@ class PostgresRegistry:
     async def setup(self) -> None:
         """Create the database if missing and apply migrations not yet applied."""
         await self._create_database()
-        folder = resources.files("rbac_ingest").joinpath("migrations")
+        folder = resources.files("rbac_index").joinpath("migrations")
         files = sorted(
             (f for f in folder.iterdir() if f.name.endswith(".sql")), key=lambda f: f.name
         )
@@ -177,16 +199,17 @@ class PostgresRegistry:
             )
             return [(row[0], row[1]) for row in await cursor.fetchall()]
 
-    async def servable(self, tenant_id: str, doc_ids: Iterable[str]) -> dict[str, str]:
-        async with await self._connect() as conn:
+    async def servable(self, tenant_id: str, doc_ids: Iterable[str]) -> dict[str, Served]:
+        await self._reads.open()
+        async with self._reads.connection() as conn:
             cursor = await conn.execute(
                 sql.SQL(
-                    "SELECT doc_id, served_key FROM {} WHERE tenant_id = %s"
+                    "SELECT doc_id, served_key, superseded FROM {} WHERE tenant_id = %s"
                     " AND doc_id = ANY(%s) AND served_key IS NOT NULL"
                 ).format(self._table),
                 (tenant_id, list(doc_ids)),
             )
-            return {row[0]: row[1] for row in await cursor.fetchall()}
+            return {row[0]: Served(row[1], row[2]) for row in await cursor.fetchall()}
 
     @asynccontextmanager
     async def document(self, tenant_id: str, doc_id: str) -> AsyncIterator["_PostgresSession"]:
@@ -286,6 +309,7 @@ class _PostgresSession:
             " ELSE greatest(d.revision, excluded.revision) END",
             (*self._key, revision),
         )
+        await self.refresh([self._key[1]])
 
     async def commit(
         self,
@@ -319,7 +343,7 @@ class _PostgresSession:
                 (*self._key, revision),
             )
             await self._add_pending_status(affected)
-            await self.refresh(await self.chain(affected))
+            await self.refresh({self._key[1], *await self.chain(affected)})
 
     async def _add_pending_status(self, doc_ids: Iterable[str]) -> None:
         await self._execute(
@@ -334,6 +358,11 @@ class _PostgresSession:
         for doc_id in sorted(set(doc_ids)):
             flags[doc_id] = await self.is_superseded(doc_id)
             state = IngestState.SUPERSEDED if flags[doc_id] else IngestState.INDEXED
+            await self._execute(
+                "UPDATE {t} SET superseded = %s, updated_at = now() WHERE tenant_id = %s"
+                " AND doc_id = %s AND superseded <> %s",
+                (flags[doc_id], self._key[0], doc_id, flags[doc_id]),
+            )
             # A document that is pending, failed or deleted keeps that state.
             await self._execute(
                 "UPDATE {t} SET state = %s, updated_at = now() WHERE tenant_id = %s"
@@ -357,12 +386,14 @@ class _PostgresSession:
         await self.refresh([self._key[1]])
 
     async def fail(self, error: str, revision: int) -> None:
-        await self._execute(
-            "INSERT INTO {t} AS d (tenant_id, doc_id, state, error, revision)"
-            " VALUES (%s, %s, 'INGEST_FAILED', %s, %s)"
-            " ON CONFLICT (tenant_id, doc_id) DO UPDATE SET state = 'INGEST_FAILED',"
-            " error = excluded.error, updated_at = now(),"
-            " revision = CASE WHEN d.deleted THEN d.revision"
-            " ELSE greatest(d.revision, excluded.revision) END",
-            (*self._key, error, revision),
-        )
+        async with self.tenant_lock():
+            await self._execute(
+                "INSERT INTO {t} AS d (tenant_id, doc_id, state, error, revision)"
+                " VALUES (%s, %s, 'INGEST_FAILED', %s, %s)"
+                " ON CONFLICT (tenant_id, doc_id) DO UPDATE SET state = 'INGEST_FAILED',"
+                " error = excluded.error, updated_at = now(),"
+                " revision = CASE WHEN d.deleted THEN d.revision"
+                " ELSE greatest(d.revision, excluded.revision) END",
+                (*self._key, error, revision),
+            )
+            await self.refresh([self._key[1]])

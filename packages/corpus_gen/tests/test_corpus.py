@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from statistics import median
 
-from rbac_corpus import MERIDIAN, ORBIT, Corpus, anchor, build
+from rbac_corpus import MERIDIAN, ORBIT, Corpus, anchor, build, has_identifier
 from rbac_corpus.__main__ import main
 from rbac_domain import DocumentSource, GoldenQuery, QueryOutcome, Split
 from reference import Reference
@@ -27,8 +27,12 @@ def headings(doc: DocumentSource) -> list[str]:
 
 
 def sections(doc: DocumentSource) -> dict[str, str]:
-    parts = re.split(r"^## (.+)$", doc.content, flags=re.M)
+    parts = re.split(r"^#{2,6} (.+)$", doc.content, flags=re.M)
     return {anchor(h): body for h, body in zip(parts[1::2], parts[2::2], strict=True)}
+
+
+def top_sections(doc: DocumentSource) -> list[str]:
+    return re.split(r"^## .+$", doc.content, flags=re.M)[1:]
 
 
 def viewable(query: GoldenQuery, doc_id: str) -> bool:
@@ -52,8 +56,8 @@ def test_shape_of_the_world() -> None:
 
 def test_documents_are_deep_enough_to_make_retrieval_work_for_it() -> None:
     assert median(len(d.content) for d in corpus.documents) >= 1800
-    assert all(4 <= len(sections(d)) <= 7 for d in corpus.documents)
-    assert sum(len(s) > 1600 for d in corpus.documents for s in sections(d).values()) >= 30
+    assert all(4 <= len(top_sections(d)) <= 7 for d in corpus.documents)
+    assert sum(len(s) > 1600 for d in corpus.documents for s in top_sections(d)) >= 30
     structured = sum("```" in d.content or "\n|---" in d.content for d in corpus.documents)
     assert structured >= 0.4 * len(corpus.documents)
     paragraphs = Counter(
@@ -144,7 +148,7 @@ def test_every_query_label_agrees_with_the_reference() -> None:
     users = {(u.tenant_id, u.user_id) for u in corpus.users}
     assert len(corpus.queries) >= 120
     assert len({q.text for q in corpus.queries}) == len(corpus.queries)
-    assert len({q.category for q in corpus.queries}) == 7
+    assert len({q.category for q in corpus.queries}) == 8
     for q in corpus.queries:
         assert (q.tenant_id, q.user_id) in users, q
         for doc_id, section in q.relevant:
@@ -202,3 +206,10 @@ def test_command_line_writes_files_and_manifest(tmp_path: Path) -> None:
     assert len(manifest["documents"]) == len(corpus.documents)
     first = manifest["documents"][0]
     assert (tmp_path / first["path"]).read_text() == corpus.documents[0].content
+
+
+def test_the_identifier_category_really_asks_about_identifiers() -> None:
+    lookups = [q for q in corpus.queries if q.category == "hybrid-vs-dense"]
+    assert len(lookups) >= 60
+    assert all(has_identifier(q.text) for q in lookups)
+    assert {q.split for q in lookups} == {Split.DEV, Split.TEST}

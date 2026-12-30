@@ -5,9 +5,9 @@ from typing import Any
 import pytest
 from qdrant_client import AsyncQdrantClient, models
 from rbac_domain import DocumentSource, IngestState, Tier
+from rbac_index import DEFAULT_DSN
+from rbac_index.store import document_filter
 from rbac_ingest import FastEmbedEmbedder, Indexer, PostgresRegistry, QdrantStore
-from rbac_ingest.__main__ import DEFAULT_DSN
-from rbac_ingest.store import document_filter
 from rbac_parsing import PARSER_VERSION, chunk_document
 
 pytestmark = pytest.mark.integration

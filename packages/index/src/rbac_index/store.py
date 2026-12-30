@@ -8,7 +8,7 @@ from qdrant_client import AsyncQdrantClient, models
 from qdrant_client.http.exceptions import UnexpectedResponse
 from rbac_domain import Chunk, DocumentSource
 
-from rbac_ingest.embed import Embedding
+from rbac_index.embed import Embedding
 
 DENSE = "dense"
 SPARSE = "sparse"

@@ -15,6 +15,7 @@ exists only in the other tenant: then it names that document. Ids such as rfc-04
 an isolation check must also compare the tenant of every returned chunk.
 """
 
+import hashlib
 import re
 from functools import cache
 from importlib import resources
@@ -565,6 +566,79 @@ def _tuples(documents: list[DocumentSource]) -> tuple[TupleKey, ...]:
     return tuple(out)
 
 
+_IDENTIFIER = re.compile(
+    r"\bERR_[A-Z0-9_]+"  # error codes
+    r"|\b(?:RFC|ADR)-\d+"  # document numbers
+    r"|(?<![\w-])--[a-z][a-z0-9-]+"  # command flags
+    r"|\b[a-z][a-z0-9]*(?:[._][a-z0-9]+)*_[a-z0-9_.]*[a-z0-9]"  # settings and metrics
+    r"|\b[a-z]+(?:\.[a-z_]+){2,}\b"  # dotted keys
+)
+
+_LOOKUPS = (
+    "What do the docs say about {}?",
+    "I came across {} and need to know what it is about.",
+    "Where is {} explained?",
+)
+
+
+def has_identifier(text: str) -> bool:
+    return _IDENTIFIER.search(text) is not None
+
+
+def _sections(content: str) -> list[tuple[str, str]]:
+    """(anchor, text) per heading, ignoring "#" lines inside code fences."""
+    found: list[tuple[str, list[str]]] = []
+    fenced = False
+    for line in content.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        heading = None if fenced else re.match(r"#{1,6} +(.*)", line)
+        if heading:
+            found.append((anchor(heading[1]), [line]))
+        elif found:
+            found[-1][1].append(line)
+    return [(name, "\n".join(lines)) for name, lines in found]
+
+
+def _identifier_queries(b: _Builder) -> None:
+    """Exact-identifier lookups, generated from every document rather than picked by hand.
+
+    One per document: an identifier that no other document of the tenant mentions, so the
+    answer is unambiguous. The asker is one already shown to be able to read the document.
+    """
+    askers: dict[tuple[str, str], str] = {}
+    for q in b.queries:
+        for doc_id, _ in q.relevant:
+            askers.setdefault((q.tenant_id, doc_id), q.user_id)
+    sections = {(d.tenant_id, d.doc_id): _sections(d.content) for d in b.documents}
+    owners: dict[tuple[str, str], set[str]] = {}
+    for (tenant, doc_id), parts in sections.items():
+        for _, text in parts:
+            for found in _IDENTIFIER.findall(text):
+                owners.setdefault((tenant, found), set()).add(doc_id)
+    for (tenant, doc_id), parts in sorted(sections.items()):
+        user = askers.get((tenant, doc_id))
+        candidates = sorted(
+            {
+                found
+                for _, text in parts[1:]  # the first section is the title line
+                for found in _IDENTIFIER.findall(text)
+                if owners[tenant, found] == {doc_id}
+            },
+            key=lambda found: hashlib.sha256(f"{doc_id}|{found}".encode()).hexdigest(),
+        )
+        if not user or not candidates:
+            continue
+        identifier = candidates[0]
+        hits = [name for name, text in parts[1:] if identifier in _IDENTIFIER.findall(text)]
+        template = _LOOKUPS[len(b.queries) % len(_LOOKUPS)]
+        b.query(tenant, user, "hybrid-vs-dense", b.split[tenant, doc_id],
+                template.format(identifier), QueryOutcome.ANSWERED,
+                tuple((doc_id, name) for name in dict.fromkeys(hits)),
+                facts=tuple((tenant, doc_id, name, identifier)
+                            for name in dict.fromkeys(hits)))  # fmt: skip
+
+
 @cache
 def build() -> Corpus:
     builder = _Builder()
@@ -591,6 +665,13 @@ def build() -> Corpus:
     builder.documents = [
         _fold(d, cited.get((d.tenant_id, d.doc_id), set())) for d in builder.documents
     ]
+    builder.queries = [
+        q.model_copy(update={"category": "paraphrase"})
+        if q.category == "hybrid-vs-dense" and not has_identifier(q.text)
+        else q
+        for q in builder.queries
+    ]
+    _identifier_queries(builder)
     return Corpus(
         documents=tuple(builder.documents),
         tuples=_tuples(builder.documents),

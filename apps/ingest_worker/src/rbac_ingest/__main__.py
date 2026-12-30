@@ -9,14 +9,12 @@ import time
 from collections import Counter
 
 from qdrant_client import AsyncQdrantClient
+from rbac_index import DEFAULT_DSN, DEFAULT_QDRANT
+from rbac_index.embed import FastEmbedEmbedder
+from rbac_index.registry import PostgresRegistry
+from rbac_index.store import QdrantStore
 
-from rbac_ingest.embed import FastEmbedEmbedder
 from rbac_ingest.indexer import Indexer
-from rbac_ingest.registry import PostgresRegistry
-from rbac_ingest.store import QdrantStore
-
-DEFAULT_DSN = "postgresql://kb:kb_local@127.0.0.1:15432/kb"  # local throwaway credentials
-DEFAULT_QDRANT = "http://127.0.0.1:16333"
 
 
 async def ingest_corpus(collection: str, concurrency: int, max_chars: int, reconcile: bool) -> int:

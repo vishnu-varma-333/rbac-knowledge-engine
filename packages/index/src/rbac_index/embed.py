@@ -73,13 +73,18 @@ class FastEmbedEmbedder:
     dim = 384
 
     def __init__(
-        self, dense_model: str = "BAAI/bge-small-en-v1.5", sparse_model: str = "Qdrant/bm25"
+        self,
+        dense_model: str = "BAAI/bge-small-en-v1.5",
+        sparse_model: str = "Qdrant/bm25",
+        bm25_avg_len: float = 40,
     ) -> None:
         from fastembed import SparseTextEmbedding, TextEmbedding
 
-        self._id = f"fastembed:{dense_model}+{sparse_model}"
+        # BM25 penalises text longer than average. The library assumes 256 tokens; section
+        # chunks here are far shorter. Set it to what the corpus actually looks like.
+        self._id = f"fastembed:{dense_model}+{sparse_model}@avg_len={bm25_avg_len:g}"
         self._dense = TextEmbedding(dense_model)
-        self._sparse = SparseTextEmbedding(sparse_model)
+        self._sparse = SparseTextEmbedding(sparse_model, avg_len=bm25_avg_len)
         self._lock = threading.Lock()
 
     @property

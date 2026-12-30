@@ -18,10 +18,10 @@ Simpler to reason about than switching by tier. Caching is off by default, so th
 ## ADR-006: Revocations are synchronous (planned, Phase 4)
 Applied to OpenFGA before the API acknowledges; the outbox gives durability and ordering by sequence number. OpenFGA has no consistency tokens that we found, so the original "consistency token" wording is dropped.
 
-## ADR-007: LlamaIndex Workflows, not LangGraph (planned, Phase 3)
+## ADR-007: LlamaIndex Workflows, not LangGraph (built, Phase 3)
 The query path is a mostly fixed pipeline with security gates. LangGraph is already shown in another project.
 
-## ADR-008: Folder pre-filter as a third retrieval strategy (planned, Phase 3)
+## ADR-008: Folder pre-filter as a third retrieval strategy (built, Phase 3)
 `ListObjects` is capped (1,000 results, 3 s by default) and the server does not say when it stops.
 
 ## ADR-009: No answer cache; traces carry ids only (planned)
@@ -50,3 +50,22 @@ The blueprint names `pytest packages/parsing`; the re-embedding gate is a proper
 
 ## ADR-017: Ingestion is direct calls for now
 Redis Streams and dead-letter handling are deferred to the API phase, when something produces events.
+
+## ADR-018: The registry is authoritative, and results are checked twice
+Served version and superseded state come from PostgreSQL, not the Qdrant payload, which can lag. Permissions and versions are re-checked before returning, and all candidates again before reranking when refills ran. Cost: extra OpenFGA and database round trips per search. Limit: a change after the last check is not seen.
+
+## ADR-019: Title-only chunks are not indexed
+A chunk that is just a heading already carried by its child sections has no content and takes a result slot.
+
+## ADR-020: BM25 average length 40, not the library's 256
+Section chunks average about 30 words. Chosen by comparing two values on the dev split only. It should track the corpus; recompute it for a different one.
+
+## ADR-021: The query set was changed after the first ablation
+The first run showed no lift on the `hybrid-vs-dense` category. Most of its queries contained no identifier, and some labelled sections never mentioned the identifier asked about. Those are now `paraphrase`, and identifier lookups are generated mechanically from every document, not hand-picked. This was done after seeing a dev result, which is why both runs are recorded in METRICS. The test split had not been run.
+
+## ADR-022: Rejected retrieval changes
+Appending a document's identifiers to every chunk lowered identifier recall@5 from 0.81 to 0.57 on dev. Weighting sparse results higher for identifier queries changed little. Neither was adopted.
+
+## ADR-023: BGE reranker base, hybrid, strategy B as defaults
+Best ranking of the measured configurations. MiniLM is several times faster and ranked lower on dev. BGE costs about 2.3 s per query on an M2 with CoreML, which is too slow for interactive use; a GPU, fewer candidates or a smaller model are the options. Strategy B is the default because it does not depend on listing every permitted document.
+
