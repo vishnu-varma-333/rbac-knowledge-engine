@@ -15,7 +15,7 @@ Simpler to reason about than switching by tier. Caching is off by default, so th
 ## ADR-005: Object ids are namespaced by tenant and validated
 `document:{tenant}/{doc}`; ids cannot contain `/`, `:` or `#`, so application code cannot name another tenant's object.
 
-## ADR-006: Revocations are synchronous (planned, Phase 4)
+## ADR-006: Revocations are synchronous (built, Phase 4; see ADR-024)
 Applied to OpenFGA before the API acknowledges; the outbox gives durability and ordering by sequence number. OpenFGA has no consistency tokens that we found, so the original "consistency token" wording is dropped.
 
 ## ADR-007: LlamaIndex Workflows, not LangGraph (built, Phase 3)
@@ -49,7 +49,7 @@ With the defaults, BatchCheck on cold data hit the 3 s deadline (failing closed)
 The blueprint names `pytest packages/parsing`; the re-embedding gate is a property of the indexer, so its test lives in `apps/ingest_worker`.
 
 ## ADR-017: Ingestion is direct calls for now
-Redis Streams and dead-letter handling are deferred to the API phase, when something produces events.
+Redis Streams and dead-letter handling are deferred to the API phase, when something produces events. Built in Phase 4, see ADR-028.
 
 ## ADR-018: The registry is authoritative, and results are checked twice
 Served version and superseded state come from PostgreSQL, not the Qdrant payload, which can lag. Permissions and versions are re-checked before returning, and all candidates again before reranking when refills ran. Cost: extra OpenFGA and database round trips per search. Limit: a change after the last check is not seen.
@@ -69,3 +69,44 @@ Appending a document's identifiers to every chunk lowered identifier recall@5 fr
 ## ADR-023: BGE reranker base, hybrid, strategy B as defaults
 Best ranking of the measured configurations. MiniLM is several times faster and ranked lower on dev. BGE costs about 2.3 s per query on an M2 with CoreML, which is too slow for interactive use; a GPU, fewer candidates or a smaller model are the options. Strategy B is the default because it does not depend on listing every permitted document.
 
+## ADR-024: Outbox ordering: per-object lock and supersession (built, Phase 4)
+The audit row and the outbox row commit together, and all work on one object holds a PostgreSQL advisory lock from insert to apply, so changes apply in `seq` order. A new change marks unapplied rows for the same tuple `superseded_by`, so an old grant is never written after a newer revoke. A change that gives access waits while any older change that takes access away is unapplied anywhere in the tenant; revocations are never held back. Cost: one stuck revocation stops all grants in its tenant.
+
+## ADR-025: Revocations are written twice
+A write that timed out, or whose process died, can reach OpenFGA after a later revocation, and OpenFGA offers no conditional write to fence it. The worker writes each applied revocation again after 10 s. A write delayed beyond that is only found by `python -m rbac_acl.worker reconcile`, which repairs in the access-removing direction only.
+
+## ADR-026: No admin check, no queued change
+With OpenFGA unreachable the actor cannot be verified, so nothing is recorded and the caller gets an error. A revocation is queued only when the check succeeds and the write fails. Queuing unverified changes would let anyone remove access.
+
+## ADR-027: A tenant always keeps one admin
+Removing the last admin is refused, because only an admin can appoint another. Removing tenant membership from an admin is also refused: `admin` implies `member`, so it would report success and change nothing.
+
+## ADR-028: Redis Streams ingestion with a submission sequence
+Ack after commit, reclaim by idle time, dead-letter after 5 deliveries. Revisions cannot order revision 0 documents and a retry runs after newer messages, so each submission gets a sequence number and the indexer drops, under the document lock, one that a later submission replaces. Limits: if the later one is dead-lettered, neither is indexed and the previous version stays; a redelivered unversioned document can return after a delete.
+
+## ADR-029: The ingest worker gives folder access, never the API
+Accepting an upload records it and removes any other folder; it grants nothing. Under the index's per-document lock the worker removes other folders, commits the new version, then grants its folder, so served content is only visible to that version's folder or to nobody. `/acl` refuses to grant a document a folder. Costs: a moved or new document is unreadable until indexed, and stays unreadable if its job fails or is dead-lettered (upload it again). The ingest worker now needs OpenFGA and the outbox. Rejected: ordering the permission change with the enqueue, which still showed the old content to the new audience until indexing finished.
+
+## ADR-030: Answering is plain async, not a Workflow
+A straight line with early exits. A Workflow would add events that carry document text and a second cancellation path. Retrieval, which loops, stays a Workflow.
+
+## ADR-031: A low score floor before the model
+-7.52 on the BGE reranker: 1st percentile of the top score of answerable DEV queries; keeps 99% of them, rejects 13% of unanswerable ones (AUC 0.77). It saves hopeless calls and is not the quality gate. Valid only for this reranker; nothing enforces that.
+
+## ADR-032: Re-check every document sent to the model
+Not only cited ones: a claim can draw on a block it does not cite. A change gives the same abstention as missing evidence.
+
+## ADR-033: Any verifier failure rejects the whole draft
+Dropping one claim could leave an answer that says the opposite. Links are compared whole, commands and code verbatim, numbers as tokens. It proves provenance, not truth; false rejections are accepted.
+
+## ADR-034: A stuck revocation closes the tenant's reads
+`RevocationGuard` refuses reads while a narrowing change has failed or is older than 5 s. Coarse, because finding who is affected would rely on the stale graph. Cost: one stuck row is a tenant read outage.
+
+## ADR-035: Separate audiences, stateless read-only MCP
+API and MCP tokens are not interchangeable. MCP keeps no session, so identity cannot outlive a request, and has no write tools. No authorization server is included.
+
+## ADR-036: No `superseded` flag in document views
+It is set for a successor in any folder, so it revealed documents the reader may not see. Open: search still omits superseded documents whatever the reader can see, which allows the same inference more weakly.
+
+## ADR-037: A small default model, called with nothing stored
+`gpt-6-luna` (cheapest text model on OpenAI's page on 2026-12-30), strict JSON schema, `store=false`, no cache breakpoint, no tools, no retries, fixed base URL. Effort, output cap and timeout are unmeasured choices. Paid evaluation needs `--paid --max-usd` with worst-case reservation per call.

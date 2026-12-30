@@ -1,4 +1,4 @@
-.PHONY: ingest up down check test test-integration model model-check
+.PHONY: seed api mcp ingest-worker acl-worker ingest up down check test test-integration model model-check
 
 up:
 	docker compose up -d --wait
@@ -31,3 +31,15 @@ model-check:
 # Loads the sample corpus into Qdrant. Downloads two small public embedding models the first time.
 ingest:
 	uv run python -m rbac_ingest corpus
+
+# The app processes. Set RBAC_JWT_SECRET (32+ bytes) first; `seed` prints the ids to export.
+seed:
+	uv run python -m rbac_api seed
+api:
+	uv run python -m rbac_api
+mcp:
+	uv run python -m rbac_mcp
+ingest-worker:
+	uv run python -m rbac_ingest worker
+acl-worker:
+	uv run python -m rbac_acl.worker

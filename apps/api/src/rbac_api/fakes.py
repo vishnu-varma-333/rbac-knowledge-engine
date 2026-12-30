@@ -1,0 +1,161 @@
+"""In-memory stand-ins for the services, for the API and MCP tests. Never used by a server."""
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+
+from rbac_acl.types import AclForbidden, AclOp, AclRecord, AclStatus, UploadRecord
+from rbac_authz import Principal, TupleKey
+from rbac_domain import DocumentSource, QueryOutcome
+from rbac_grounding.types import Citation, Claim, QueryResponse
+from rbac_retrieval import RetrievalConfig, RetrievalResult, RetrievalStats, RetrievedChunk
+
+from rbac_api.documents import DocumentView, Section
+from rbac_api.services import Services
+
+SECRET_DOC = "sec-postmortem-014"  # noqa: S105 - not a secret
+SECRET_TEXT = "the signing key was rotated after the incident"  # noqa: S105 - not a secret
+
+
+class Fail:
+    """Set `error` to make every fake raise it."""
+
+    def __init__(self) -> None:
+        self.error: BaseException | None = None
+        self.calls: list[tuple[str, object]] = []
+
+    def hit(self, name: str, detail: object) -> None:
+        self.calls.append((name, detail))
+        if self.error is not None:
+            raise self.error
+
+
+class FakeWorld:
+    """sec-lead (and only sec-lead) of meridian-eng may see the one document."""
+
+    def __init__(self) -> None:
+        self.fail = Fail()
+        self.admins = {"user:meridian-eng/admin-ada"}
+        self.outcome: QueryOutcome | None = None
+        self.records: list[AclRecord] = []
+        self.registered: list[DocumentSource] = []
+        self.submitted: list[DocumentSource] = []
+        self.status = AclStatus.SYNCED
+
+    def may_see(self, principal: Principal) -> bool:
+        return principal.ref == "user:meridian-eng/sec-lead"
+
+    async def answer(self, principal: Principal, question: str) -> QueryResponse:
+        self.fail.hit("answer", (principal, question))
+        if self.outcome is not None:
+            return QueryResponse(request_id="answer-1", outcome=self.outcome)
+        if not self.may_see(principal):
+            return QueryResponse(
+                request_id="answer-1", outcome=QueryOutcome.ABSTAINED_INSUFFICIENT_EVIDENCE
+            )
+        citation = Citation(
+            doc_id=SECRET_DOC,
+            title="Key incident",
+            section_anchor="summary",
+            chunk_id="chunk-1",
+            quote=SECRET_TEXT,
+            start_line=3,
+            end_line=3,
+        )
+        return QueryResponse(
+            request_id="answer-1",
+            outcome=QueryOutcome.ANSWERED,
+            claims=(Claim(text="The key was rotated.", citations=(citation,)),),
+        )
+
+    async def retrieve(
+        self, principal: Principal, query: str, config: RetrievalConfig
+    ) -> RetrievalResult:
+        self.fail.hit("retrieve", (principal, query))
+        chunk = RetrievedChunk(
+            tenant_id=principal.tenant_id,
+            doc_id=SECRET_DOC,
+            chunk_id="chunk-1",
+            section_anchor="summary",
+            heading_path=("Key incident", "Summary"),
+            title="Key incident",
+            text=SECRET_TEXT,
+            start_line=3,
+            end_line=3,
+            score=1.0,
+        )
+        stats = RetrievalStats(
+            candidates_seen=1,
+            documents_checked=1,
+            documents_denied=0,
+            stale_dropped=0,
+            refills=0,
+            starved=False,
+            timings_ms={},
+        )
+        return RetrievalResult(chunks=(chunk,) if self.may_see(principal) else (), stats=stats)
+
+    async def read(self, principal: Principal, doc_id: str) -> DocumentView | None:
+        self.fail.hit("read", (principal, doc_id))
+        if doc_id != SECRET_DOC or not self.may_see(principal):
+            return None
+        section = Section(
+            section_anchor="summary",
+            chunk_id="chunk-1",
+            heading_path=("Key incident", "Summary"),
+            text=SECRET_TEXT,
+            start_line=3,
+            end_line=3,
+        )
+        return DocumentView(doc_id=doc_id, title="Key incident", sections=(section,))
+
+    async def require_admin(self, actor: Principal) -> None:
+        self.fail.hit("require_admin", actor)
+        if actor.ref not in self.admins:
+            raise AclForbidden
+
+    async def change(self, actor: Principal, op: AclOp, tuple_key: TupleKey) -> AclRecord:
+        await self.require_admin(actor)
+        record = AclRecord(
+            seq=len(self.records) + 1,
+            event_id=f"event-{len(self.records) + 1}",
+            tenant_id=actor.tenant_id,
+            actor=actor.ref,
+            op=op,
+            tuple_key=tuple_key,
+            status=self.status,
+            created_at=datetime.now(UTC),
+        )
+        self.records.append(record)
+        return record
+
+    async def history(self, actor: Principal, limit: int = 100) -> Sequence[AclRecord]:
+        await self.require_admin(actor)
+        return [r for r in reversed(self.records) if r.tenant_id == actor.tenant_id][:limit]
+
+    async def uploads(self, actor: Principal, limit: int = 100) -> Sequence[UploadRecord]:
+        await self.require_admin(actor)
+        return [
+            UploadRecord(
+                tenant_id=actor.tenant_id,
+                actor=actor.ref,
+                doc_id=d.doc_id,
+                content_hash=d.content_hash,
+                revision=d.revision,
+                folder_id=d.folder_id,
+                created_at=datetime.now(UTC),
+            )
+            for d in reversed(self.registered)
+            if d.tenant_id == actor.tenant_id
+        ][:limit]
+
+    async def register_document(self, actor: Principal, document: DocumentSource) -> None:
+        await self.require_admin(actor)
+        self.registered.append(document)
+
+    async def submit(self, document: DocumentSource) -> str:
+        self.fail.hit("submit", document.doc_id)
+        self.submitted.append(document)
+        return "job-1"
+
+    def services(self) -> Services:
+        return Services(answering=self, retrieval=self, documents=self, acl=self, queue=self)

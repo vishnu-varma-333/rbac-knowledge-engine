@@ -75,6 +75,8 @@ class RetrievedChunk(_Model):
     """
     superseded: bool = False
     """As the registry had it when the chunk was last checked."""
+    index_key: str | None = None
+    """The served version the text belongs to, for Retriever.unchanged()."""
 
 
 class RetrievalStats(_Model):

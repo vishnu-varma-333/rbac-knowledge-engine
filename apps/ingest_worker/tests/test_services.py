@@ -1,5 +1,6 @@
 """Things only the real services, parser and models can show."""
 
+import uuid
 from typing import Any
 
 import pytest
@@ -7,8 +8,17 @@ from qdrant_client import AsyncQdrantClient, models
 from rbac_domain import DocumentSource, IngestState, Tier
 from rbac_index import DEFAULT_DSN
 from rbac_index.store import document_filter
-from rbac_ingest import FastEmbedEmbedder, Indexer, PostgresRegistry, QdrantStore
+from rbac_ingest import (
+    FakeEmbedder,
+    FastEmbedEmbedder,
+    Indexer,
+    IngestConsumer,
+    PostgresRegistry,
+    QdrantStore,
+    RedisIngestQueue,
+)
 from rbac_parsing import PARSER_VERSION, chunk_document
+from redis.asyncio import Redis
 
 pytestmark = pytest.mark.integration
 
@@ -81,3 +91,34 @@ def test_dense_model_silently_truncates_long_text() -> None:
     short, long = FastEmbedEmbedder().embed_documents([head, head + "ERR_PG_XID_WRAPAROUND"])
     assert short.dense == pytest.approx(long.dense, abs=1e-6)
     assert set(short.sparse.indices) < set(long.sparse.indices)
+
+
+async def test_stream_to_index(service_names: tuple[str, AsyncQdrantClient]) -> None:
+    """Redis, the real parser, Postgres and Qdrant; out of order and redelivered."""
+    name, client = service_names
+    indexer = Indexer(
+        PostgresRegistry(DEFAULT_DSN, name),
+        QdrantStore(client, name),
+        FakeEmbedder(),
+        chunk_document,
+        PARSER_VERSION,
+    )
+    await indexer.setup()
+    redis = Redis.from_url("redis://127.0.0.1:16379", decode_responses=True)
+    queue = RedisIngestQueue(redis, stream=f"test:{uuid.uuid4().hex}")
+    try:
+        await queue.setup()
+        new = _doc("xid", "# Database\n\nnew text\n").model_copy(update={"revision": 2})
+        old = _doc("xid", "# Database\n\nold text\n").model_copy(update={"revision": 1})
+        for document in (new, old, new):
+            await queue.submit(document)
+        consumer = IngestConsumer(queue, indexer, "c", block_s=0.01)
+        while await consumer.step():
+            pass
+        records, _ = await client.scroll(name, limit=10)
+        assert [(r.payload or {})["text"].split("\n")[-1] for r in records] == ["new text"]
+        assert await redis.xlen(queue.stream) == 0
+        assert await redis.xlen(queue.dead_stream) == 0
+    finally:
+        await redis.delete(*[k async for k in redis.scan_iter(f"{queue.stream}*")] or ["-"])
+        await redis.aclose()

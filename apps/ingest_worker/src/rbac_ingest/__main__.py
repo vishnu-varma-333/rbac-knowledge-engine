@@ -1,20 +1,29 @@
-"""`python -m rbac_ingest corpus`: index the synthetic corpus into the local services."""
+"""`python -m rbac_ingest corpus` indexes the synthetic corpus into the local services;
+`python -m rbac_ingest worker` consumes the Redis ingestion stream.
+
+The worker reads the same environment as the API: KB_COLLECTION, KB_INGEST_STREAM,
+KB_ACL_PREFIX, KB_DSN, KB_REDIS_URL, QDRANT_URL and the KB_OPENFGA_* settings."""
 
 import argparse
 import asyncio
 import logging
 import os
+import signal
+import socket
 import sys
 import time
+import uuid
 from collections import Counter
 
 from qdrant_client import AsyncQdrantClient
-from rbac_index import DEFAULT_DSN, DEFAULT_QDRANT
+from rbac_index import DEFAULT_COLLECTION, DEFAULT_DSN, DEFAULT_QDRANT
 from rbac_index.embed import FastEmbedEmbedder
 from rbac_index.registry import PostgresRegistry
 from rbac_index.store import QdrantStore
+from redis.asyncio import Redis
 
-from rbac_ingest.indexer import Indexer
+from rbac_ingest.indexer import Indexer, Publication
+from rbac_ingest.queue import DEFAULT_REDIS, DEFAULT_STREAM, IngestConsumer, RedisIngestQueue
 
 
 async def ingest_corpus(collection: str, concurrency: int, max_chars: int, reconcile: bool) -> int:
@@ -58,19 +67,85 @@ async def ingest_corpus(collection: str, concurrency: int, max_chars: int, recon
     return 1 if failed else 0
 
 
+async def work(args: argparse.Namespace) -> int:
+    # Permissions follow each version the worker publishes.
+    from rbac_acl.worker import service_from_env
+
+    client = AsyncQdrantClient(url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT), timeout=30)
+    redis = Redis.from_url(os.environ.get("KB_REDIS_URL", DEFAULT_REDIS), decode_responses=True)
+    try:
+        async with service_from_env(args.acl_prefix) as acl:
+            await consume(args, client, redis, acl)
+    finally:
+        await redis.aclose()
+        await client.close()
+    return 0
+
+
+async def consume(
+    args: argparse.Namespace, client: AsyncQdrantClient, redis: Redis, publication: Publication
+) -> None:
+    from rbac_parsing import PARSER_VERSION, chunk_document
+
+    indexer = Indexer(
+        PostgresRegistry(os.environ.get("KB_DSN", DEFAULT_DSN), prefix=args.collection),
+        QdrantStore(client, args.collection),
+        FastEmbedEmbedder(),
+        chunk_document,
+        PARSER_VERSION,
+        args.max_chars,
+        publication=publication,
+    )
+    await indexer.setup()
+    queue = RedisIngestQueue(redis, args.stream)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(signum, stop.set)
+    process = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+    consumers = [
+        IngestConsumer(
+            queue,
+            indexer,
+            f"{process}-{n}",
+            max_attempts=args.max_attempts,
+            retry_after_s=args.retry_after,
+        )
+        for n in range(args.concurrency)
+    ]
+    await asyncio.gather(*(consumer.run(stop) for consumer in consumers))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="rbac_ingest")
     commands = parser.add_subparsers(dest="command", required=True)
     corpus = commands.add_parser("corpus", help="index the synthetic corpus")
-    corpus.add_argument("--collection", default="kb_chunks")
+    collection = os.environ.get("KB_COLLECTION") or DEFAULT_COLLECTION
+    corpus.add_argument("--collection", default=collection)
     corpus.add_argument("--concurrency", type=int, default=4)
     corpus.add_argument("--max-chars", type=int, default=1600)
     corpus.add_argument(
         "--reconcile", action="store_true", help="afterwards, delete points that are not served"
     )
+    worker = commands.add_parser("worker", help="index documents from the Redis stream")
+    worker.add_argument("--collection", default=collection)
+    worker.add_argument("--stream", default=os.environ.get("KB_INGEST_STREAM") or DEFAULT_STREAM)
+    worker.add_argument("--acl-prefix", default=os.environ.get("KB_ACL_PREFIX") or "acl")
+    worker.add_argument("--concurrency", type=int, default=2)
+    worker.add_argument("--max-chars", type=int, default=1600)
+    worker.add_argument("--max-attempts", type=int, default=5)
+    worker.add_argument(
+        "--retry-after", type=float, default=30.0, help="seconds before a message is retried"
+    )
     args = parser.parse_args()
     if args.concurrency < 1 or args.max_chars < 1:
         parser.error("--concurrency and --max-chars must be at least 1")
+    if args.command == "worker":
+        if args.max_attempts < 1 or args.retry_after <= 0:
+            parser.error("--max-attempts and --retry-after must be positive")
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        return asyncio.run(work(args))
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s %(message)s")
     return asyncio.run(
         ingest_corpus(args.collection, args.concurrency, args.max_chars, args.reconcile)

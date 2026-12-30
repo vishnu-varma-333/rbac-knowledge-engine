@@ -20,6 +20,8 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
+from typing import Protocol
 
 from rbac_domain import Chunk, DocumentSource, IngestState
 from rbac_index.embed import Embedder, Embedding
@@ -39,6 +41,36 @@ class IngestRejected(Exception):
     """The document or its chunks are invalid. Messages carry ids only, never text."""
 
 
+MAX_CHUNKS = 2000
+"""Per document: a megabyte of headings would otherwise be hundreds of thousands."""
+
+
+class Publication(Protocol):
+    """Keeps who may see a document in step with which version of it is served.
+
+    Called under the document's lock. rbac_acl.AclService implements it.
+    """
+
+    async def withdraw(self, document: DocumentSource) -> None:
+        """Before this version can be served: remove any folder that is not its own."""
+
+    async def publish(self, document: DocumentSource) -> None:
+        """This version is served: give it to its folder."""
+
+    async def retract(self, tenant_id: str, doc_id: str) -> None:
+        """The document is being deleted."""
+
+
+class Rejection(StrEnum):
+    """Why retrying the same document would not help."""
+
+    STALE = "stale"
+    """An older or already deleted revision."""
+    SUPERSEDED = "superseded"
+    """The caller knows of a later submission."""
+    INVALID = "invalid"
+
+
 @dataclass(frozen=True)
 class IngestResult:
     tenant_id: str
@@ -48,6 +80,7 @@ class IngestResult:
     error: str | None = None
     warning: str | None = None
     """The version is served, but cleanup after the switch-over failed."""
+    rejected: Rejection | None = None
 
 
 def embedding_text(chunk: Chunk) -> str:
@@ -61,15 +94,13 @@ def without_bare_headings(chunks: Sequence[Chunk]) -> list[Chunk]:
     It has no content of its own, yet matches queries that echo the title and takes a
     result slot from a chunk that could answer them.
     """
-    paths = [c.heading_path for c in chunks]
+    # Every path that has a longer one under it. A heading path is at most six long, so
+    # this is linear in the number of chunks.
+    parents = {c.heading_path[:n] for c in chunks for n in range(len(c.heading_path))}
 
     def bare(chunk: Chunk) -> bool:
-        text, path = chunk.text.strip(), chunk.heading_path
-        return (
-            text.startswith("#")
-            and "\n" not in text
-            and any(len(p) > len(path) and p[: len(path)] == path for p in paths)
-        )
+        text = chunk.text.strip()
+        return text.startswith("#") and "\n" not in text and chunk.heading_path in parents
 
     return [c for c in chunks if not bare(c)]
 
@@ -83,7 +114,12 @@ class Indexer:
         parser: Parser,
         parser_version: str,
         max_chars: int = 1600,
+        *,
+        publication: Publication | None = None,
+        max_chunks: int = MAX_CHUNKS,
     ) -> None:
+        self._publication = publication
+        self._max_chunks = max_chunks
         self._registry = registry
         self._store = store
         self._embedder = embedder
@@ -121,11 +157,16 @@ class Indexer:
 
         return list(await asyncio.gather(*(one(doc) for doc in docs)))
 
-    async def ingest(self, doc: DocumentSource) -> IngestResult:
+    async def ingest(
+        self, doc: DocumentSource, still_current: Callable[[], Awaitable[bool]] | None = None
+    ) -> IngestResult:
         """Index one document. Failures are recorded and returned, not raised.
 
         A stale or already deleted revision is returned as failed without touching the
         row. Raises only if a failure cannot be recorded (the registry is unreachable).
+
+        still_current is asked under the document's lock; False drops the submission
+        without touching anything. Queues use it, since revisions cannot order everything.
         """
         key = self.index_key(doc)
         async with self._registry.document(doc.tenant_id, doc.doc_id) as session:
@@ -134,32 +175,45 @@ class Indexer:
                 row = await session.get()
                 stale = self._stale(doc, row)
                 if stale:
-                    return self._failed(doc, f"check: IngestRejected: {stale}")
+                    return self._failed(doc, f"check: IngestRejected: {stale}", Rejection.STALE)
+                if still_current is not None and not await still_current():
+                    message = "check: a later submission replaces this one"
+                    return self._failed(doc, message, Rejection.SUPERSEDED)
+                if self._publication is not None:
+                    stage = "withdraw"
+                    await self._publication.withdraw(doc)
                 if row is not None and row.served_key == key:
-                    if row.meta_hash == doc.content_hash:
-                        return await self._unchanged(session, doc, row)
                     stage = "write"
-                    return await self._update_metadata(session, doc, row, key)
-                stage = "parse"
-                if doc.supersedes_doc_id == doc.doc_id:
-                    raise IngestRejected("document supersedes itself")
-                chunks = self._validated(
-                    doc, await asyncio.to_thread(self._parse, doc, self._max_chars)
-                )
-                stage = "embed"
-                texts = [embedding_text(c) for c in chunks]
-                embeddings = (
-                    await asyncio.to_thread(self._embedder.embed_documents, texts) if texts else []
-                )
-                stage = "write"
-                return await self._replace(session, doc, row, key, chunks, embeddings)
+                    if row.meta_hash == doc.content_hash:
+                        result = await self._unchanged(session, doc, row)
+                    else:
+                        result = await self._update_metadata(session, doc, row, key)
+                else:
+                    stage = "parse"
+                    if doc.supersedes_doc_id == doc.doc_id:
+                        raise IngestRejected("document supersedes itself")
+                    chunks = await asyncio.to_thread(self._chunks, doc)
+                    stage = "embed"
+                    texts = [embedding_text(c) for c in chunks]
+                    embeddings = (
+                        await asyncio.to_thread(self._embedder.embed_documents, texts)
+                        if texts
+                        else []
+                    )
+                    stage = "write"
+                    result = await self._replace(session, doc, row, key, chunks, embeddings)
+                if self._publication is not None:
+                    stage = "publish"
+                    await self._publication.publish(doc)
+                return result
             except Exception as error:
                 # Exception messages from libraries can echo document text.
                 detail = f": {error}" if isinstance(error, IngestRejected) else ""
                 message = f"{stage}: {type(error).__name__}{detail}"
                 log.warning("ingest failed %s/%s %s", doc.tenant_id, doc.doc_id, message)
                 await session.fail(message, doc.revision)
-                return self._failed(doc, message)
+                invalid = Rejection.INVALID if isinstance(error, IngestRejected) else None
+                return self._failed(doc, message, invalid)
 
     async def delete(self, tenant_id: str, doc_id: str, revision: int = 0) -> None:
         """Stop serving a document, then remove its points. Raises on failure.
@@ -171,6 +225,8 @@ class Indexer:
             row = await session.get()
             if row is not None and revision and revision < row.revision:
                 raise IngestRejected(f"stale delete: revision {revision} < {row.revision}")
+            if self._publication is not None:
+                await self._publication.retract(tenant_id, doc_id)
             affected: set[str] = set()
             if row is not None:
                 affected = set(row.pending_status)
@@ -214,8 +270,16 @@ class Indexer:
         return None
 
     @staticmethod
-    def _failed(doc: DocumentSource, message: str) -> IngestResult:
-        return IngestResult(doc.tenant_id, doc.doc_id, IngestState.INGEST_FAILED, error=message)
+    def _failed(
+        doc: DocumentSource, message: str, rejected: Rejection | None = None
+    ) -> IngestResult:
+        return IngestResult(
+            doc.tenant_id,
+            doc.doc_id,
+            IngestState.INGEST_FAILED,
+            error=message,
+            rejected=rejected,
+        )
 
     @staticmethod
     def _roots(row: DocumentRow) -> set[str]:
@@ -329,6 +393,13 @@ class Indexer:
             status = SUPERSEDED if superseded else ACTIVE
             if await self._store.has_other_status(tenant_id, doc_id, status):
                 await self._store.set_status(tenant_id, doc_id, status)
+
+    def _chunks(self, doc: DocumentSource) -> Sequence[Chunk]:
+        """Parse and validate. CPU-bound: run off the event loop."""
+        chunks = self._parse(doc, self._max_chars)
+        if len(chunks) > self._max_chunks:
+            raise IngestRejected(f"more than {self._max_chunks} chunks")
+        return self._validated(doc, chunks)
 
     @staticmethod
     def _validated(doc: DocumentSource, chunks: Sequence[Chunk]) -> Sequence[Chunk]:

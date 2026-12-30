@@ -617,3 +617,33 @@ def test_fewer_candidates_than_top_k_is_rejected() -> None:
     with pytest.raises(ValidationError, match="at least top_k"):
         RetrievalConfig(top_k=10, candidates=9)
     assert RetrievalConfig(top_k=10, candidates=10).candidates == 10
+
+
+async def test_unchanged_notices_every_kind_of_change(world: World) -> None:
+    await world.add("open")
+    world.allow("open")
+    retriever = world.retriever()
+    chunks = (await world.ask(retriever=retriever)).chunks
+    assert chunks and await retriever.unchanged(ALICE, chunks)
+
+    world.registry.superseded.add("open")
+    assert not await retriever.unchanged(ALICE, chunks)
+    assert await retriever.unchanged(ALICE, chunks, include_superseded=True)
+    world.registry.superseded.clear()
+
+    world.registry.served["alpha", "open"] = "k2"
+    assert not await retriever.unchanged(ALICE, chunks)
+    del world.registry.served["alpha", "open"]
+    assert not await retriever.unchanged(ALICE, chunks)
+    world.registry.served["alpha", "open"] = "k1"
+
+    stranger = Principal(tenant_id="beta", user_id="alice")
+    assert not await retriever.unchanged(stranger, chunks)
+    unversioned = [chunks[0].model_copy(update={"index_key": None})]
+    assert not await retriever.unchanged(ALICE, unversioned)
+
+    world.authz.viewable.clear()
+    assert not await retriever.unchanged(ALICE, chunks)
+    world.authz.fail.add("check")
+    with pytest.raises(AuthzUnavailable):
+        await retriever.unchanged(ALICE, chunks)

@@ -43,5 +43,8 @@ services:
     volumes: [qdrant:/qdrant/storage]
   redis:
     image: redis:7-alpine
+    # Queued documents must survive a restart.
+    command: redis-server --appendonly yes
+    volumes: [redis:/data]
     ports: ["127.0.0.1:16379:6379"]
-volumes: {pgdata: {}, qdrant: {}}
+volumes: {pgdata: {}, qdrant: {}, redis: {}}

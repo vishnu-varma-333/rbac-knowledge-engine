@@ -18,7 +18,7 @@ reveal that restricted documents matched.
 
 import asyncio
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from typing import Protocol
 
@@ -156,6 +156,36 @@ class Retriever:
         except WorkflowTimeoutError:
             pass
         raise RetrievalTimeout("retrieval timed out")
+
+    async def unchanged(
+        self,
+        principal: Principal,
+        chunks: Sequence[RetrievedChunk],
+        *,
+        include_superseded: bool = False,
+    ) -> bool:
+        """Whether every chunk may still be used: viewable now, and from the served version.
+
+        For a caller that held on to retrieved chunks, such as while a model wrote an answer.
+        Raises rbac_authz.AuthzUnavailable when permission cannot be decided.
+        """
+        if not chunks:
+            return True
+        if any(chunk.tenant_id != principal.tenant_id for chunk in chunks):
+            return False
+        doc_ids = {chunk.doc_id for chunk in chunks}
+        served = await self._registry.servable(principal.tenant_id, doc_ids)
+        for chunk in chunks:
+            entry = served.get(chunk.doc_id)
+            if (
+                entry is None
+                or entry.index_key != chunk.index_key
+                or (entry.superseded and not include_superseded)
+            ):
+                return False
+        # Permission last, so that it is the freshest answer.
+        allowed = await self._authz.viewable_documents(principal, sorted(doc_ids))
+        return doc_ids <= allowed
 
     async def _plan(self, run: _Run) -> bool:
         """Embed the query and resolve the strategy's scope. False: nothing can be viewable."""

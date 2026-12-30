@@ -102,3 +102,29 @@ def test_the_model_requires_tenant_membership_and_applies_exclusions() -> None:
         "computedUserset": {"relation": "restricted_exclude"}
     }
     assert len(viewer["difference"]["base"]["intersection"]["child"]) == 2
+
+
+async def test_read_follows_every_page() -> None:
+    def pages(request: httpx.Request) -> httpx.Response:
+        token = json.loads(request.content)["continuation_token"]
+        key = {"user": f"user:m/{token or 'a'}", "relation": "member", "object": "team:m/t"}
+        return httpx.Response(
+            200, json={"tuples": [{"key": key}], "continuation_token": "" if token else "b"}
+        )
+
+    assert [t.user for t in await fga(pages).read("team:m/t")] == ["user:m/a", "user:m/b"]
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        refuse,
+        answer(500, json={}),
+        answer(200, json={}),
+        answer(200, json={"tuples": []}),
+        answer(200, json={"tuples": [{}], "continuation_token": ""}),
+    ],
+)
+async def test_a_failed_read_returns_no_tuples(handler: Handler) -> None:
+    with pytest.raises(AuthzUnavailable):
+        await fga(handler).read("team:m/t", "member")

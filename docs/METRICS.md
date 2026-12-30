@@ -46,6 +46,30 @@ Command: `uv run python evals/ablation.py --collection <new> --out <dir> --split
 
 First dev run, before the query set was fixed (ADR-021): on the old identifier category dense and hybrid+rerank both scored 0.667 recall@5.
 
+## Phase 4 (2026-12-30)
+No real model call has been made: nothing here measures answer quality.
+
+| Check | Result | Command |
+|---|---|---|
+| Tests on the final tree | 2,524 unit, 239 integration, all passing | `make check`, `make test-integration` |
+| Authorization model matches its source | passes | `make model-check` |
+| OpenFGA container stopped, through the API (fake answer model) | 200 before, 503 `AUTHZ_UNAVAILABLE` while stopped, 200 after | `scripts/fail_closed_demo.sh` |
+
+**Estimates, not measurements** (token counts as characters/4, no reranker, 500 output tokens per call assumed; list price of `gpt-6-luna` checked 2026-12-30):
+
+| Split | Calls (upper bound) | Expected | Worst case | Command |
+|---|---|---|---|---|
+| dev | 211 | $0.085 | $0.24 | `uv run python scripts/estimate_answer_cost.py` |
+| test | 185 | $0.074 | $0.21 | same |
+
+### ACL outbox
+Lag is from the outbox row's commit to OpenFGA accepting the write. It leaves out the admin check and any wait for the object's lock, so it is not request latency. Local laptop, busy with other test runs, 3 runs.
+
+| Measure | Result | Command |
+|---|---|---|
+| Revocation lag, 100 sequential revocations | p50 13 to 28 ms, p95 34 to 64 ms, max 92 ms | `uv run pytest -q -m integration -s packages/acl -k "lag_uncontended or concurrent_changes"` |
+| Revocation lag, 31 revocations among 60 concurrent changes to 3 tuples, slow writes injected (up to 20 ms) | p50 32 to 59 ms, max 152 ms | same command |
+
 ## Caveats
 Phase 3: synthetic corpus of short sections; one author wrote both splits; the identifier queries are templated lookups, easier than real questions; latency is one user at a time on a loaded laptop; the reranker is too slow for interactive use on this hardware.
 The random organisations and the reference checker were written by the same author as the model, so they share its understanding of the rules. 25 sequential cycles on one node show correct behaviour, not freshness under load or caching.

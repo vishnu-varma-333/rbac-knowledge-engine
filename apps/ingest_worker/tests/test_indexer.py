@@ -1,11 +1,12 @@
 import asyncio
 import itertools
 import re
+import time
 from typing import Any
 
 import pytest
 from rbac_domain import Chunk, IngestState, Tier
-from rbac_ingest import FakeEmbedder, IngestRejected
+from rbac_ingest import FakeEmbedder, IngestRejected, Rejection
 from rbac_ingest.indexer import without_bare_headings
 
 PAYLOAD_KEYS = {
@@ -579,3 +580,44 @@ async def test_the_registry_is_right_when_payload_statuses_are_not(world: Any) -
     assert result.warning
     assert await world.statuses("old") == {"ACTIVE"}
     assert (await world.registry.servable("alpha", ["old"]))["old"].superseded
+
+
+async def test_a_submission_known_to_be_old_changes_nothing(world: Any) -> None:
+    async def obsolete() -> bool:
+        return False
+
+    await world.indexer.ingest(world.doc("rfc-1", "intro"))
+    result = await world.indexer.ingest(world.doc("rfc-1", "changed"), obsolete)
+    assert result.rejected is Rejection.SUPERSEDED
+    assert await world.anchors() == ["intro"]
+    assert await world.state() is IngestState.INDEXED
+
+
+def test_dropping_bare_headings_is_linear() -> None:
+    """Sixty-four thousand headings took over nine seconds when this was quadratic."""
+    chunks = [
+        Chunk(
+            chunk_id=str(n),
+            tenant_id="alpha",
+            doc_id="d",
+            section_anchor=f"a-{n}",
+            heading_path=("a",),
+            ordinal=n,
+            text="# a",
+            start_char=0,
+            end_char=3,
+            start_line=1,
+            end_line=1,
+        )
+        for n in range(64_000)
+    ]
+    started = time.perf_counter()
+    assert len(without_bare_headings(chunks)) == len(chunks)
+    assert time.perf_counter() - started < 1.0
+
+
+async def test_a_document_with_too_many_chunks_is_rejected(world: Any) -> None:
+    world.indexer._max_chunks = 3
+    result = await world.indexer.ingest(world.doc("big", "a", "b", "c", "d"))
+    assert result.rejected is Rejection.INVALID and "more than 3 chunks" in (result.error or "")
+    assert await world.points("big") == []

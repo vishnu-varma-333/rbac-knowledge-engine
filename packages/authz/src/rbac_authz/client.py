@@ -153,6 +153,37 @@ class OpenFGA:
             objects=tuple(objects), possibly_truncated=len(objects) >= LIST_OBJECTS_CAP
         )
 
+    async def read(self, obj: str, relation: str | None = None) -> list[TupleKey]:
+        """The tuples stored on one object (not computed access). All pages, or it raises."""
+        key = {"object": obj} | ({"relation": relation} if relation else {})
+        found: list[TupleKey] = []
+        token = ""
+        try:
+            async with asyncio.timeout(self.deadline_s):
+                while True:
+                    body = await self._call(
+                        "read",
+                        {
+                            "tuple_key": key,
+                            "page_size": MAX_TUPLES_PER_WRITE,
+                            "continuation_token": token,
+                            "consistency": CONSISTENCY,
+                        },
+                    )
+                    tuples = body.get("tuples")
+                    following = body.get("continuation_token")
+                    if not isinstance(tuples, list) or not isinstance(following, str):
+                        raise AuthzUnavailable("read returned no tuple list")
+                    try:
+                        found.extend(TupleKey.model_validate(t["key"]) for t in tuples)
+                    except (KeyError, TypeError, ValueError) as error:
+                        raise AuthzUnavailable("read returned a malformed tuple") from error
+                    if not following:
+                        return found
+                    token = following
+        except TimeoutError as error:
+            raise AuthzUnavailable("authorization deadline exceeded") from error
+
     async def _call(self, operation: str, body: dict[str, Any]) -> dict[str, Any]:
         return await _post(self.http, f"/stores/{self.store_id}/{operation}", body)
 

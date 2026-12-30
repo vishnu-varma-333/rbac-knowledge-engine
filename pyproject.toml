@@ -2,7 +2,7 @@
 name = "rbac-knowledge-engine"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["rbac-authz", "rbac-domain", "rbac-parsing", "rbac-corpus", "rbac-ingest", "rbac-index", "rbac-retrieval"]
+dependencies = ["rbac-authz", "rbac-domain", "rbac-parsing", "rbac-corpus", "rbac-ingest", "rbac-index", "rbac-retrieval", "rbac-grounding", "rbac-acl", "rbac-api", "rbac-mcp"]
 
 [tool.uv.workspace]
 members = ["packages/*", "apps/*"]
@@ -15,6 +15,10 @@ rbac-corpus = { workspace = true }
 rbac-ingest = { workspace = true }
 rbac-index = { workspace = true }
 rbac-retrieval = { workspace = true }
+rbac-grounding = { workspace = true }
+rbac-acl = { workspace = true }
+rbac-api = { workspace = true }
+rbac-mcp = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -43,7 +47,7 @@ python_version = "3.12"
 files = ["packages", "apps", "evals"]
 plugins = ["pydantic.mypy"]
 explicit_package_bases = true
-mypy_path = ["packages/authz/src", "packages/domain/src", "packages/parsing/src", "packages/corpus_gen/src", "apps/ingest_worker/src", "packages/index/src", "packages/retrieval/src", "evals"]
+mypy_path = ["packages/authz/src", "packages/domain/src", "packages/parsing/src", "packages/corpus_gen/src", "apps/ingest_worker/src", "packages/index/src", "packages/retrieval/src", "packages/grounding/src", "packages/acl/src", "apps/api/src", "apps/mcp_server/src", "evals"]
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "apps", "evals"]

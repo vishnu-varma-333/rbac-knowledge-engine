@@ -10,10 +10,15 @@ from rbac_ingest.indexer import (
     IngestRejected,
     IngestResult,
     Parser,
+    Publication,
+    Rejection,
 )
+from rbac_ingest.queue import Broker, Delivery, IngestConsumer, RedisIngestQueue
 
 __all__ = [
     "INDEX_FORMAT",
+    "Broker",
+    "Delivery",
     "DocumentRow",
     "DocumentSession",
     "Embedder",
@@ -21,12 +26,16 @@ __all__ = [
     "FakeEmbedder",
     "FastEmbedEmbedder",
     "Indexer",
+    "IngestConsumer",
     "IngestRejected",
     "IngestResult",
     "Parser",
     "PostgresRegistry",
+    "Publication",
     "QdrantStore",
+    "RedisIngestQueue",
     "Registry",
+    "Rejection",
     "SparseVector",
     "VectorStore",
 ]
