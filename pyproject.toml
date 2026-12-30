@@ -1,0 +1,47 @@
+[project]
+name = "rbac-knowledge-engine"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["rbac-authz"]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+rbac-authz = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "SIM", "ASYNC", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S106", "S311"]
+"evals/**" = ["S101", "S105", "S106", "S311"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["packages", "evals"]
+plugins = ["pydantic.mypy"]
+explicit_package_bases = true
+mypy_path = ["packages/authz/src", "evals"]
+
+[tool.pytest.ini_options]
+testpaths = ["packages", "evals"]
+addopts = "--import-mode=importlib -m 'not integration'"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["evals"]
+markers = ["integration: needs `make up`"]

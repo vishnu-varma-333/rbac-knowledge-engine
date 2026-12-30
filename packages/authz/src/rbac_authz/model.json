@@ -1,0 +1,244 @@
+{
+  "schema_version": "1.1",
+  "type_definitions": [
+    {
+      "type": "user"
+    },
+    {
+      "metadata": {
+        "relations": {
+          "admin": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "member": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "admin": {
+          "this": {}
+        },
+        "member": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "admin"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "type": "tenant"
+    },
+    {
+      "metadata": {
+        "relations": {
+          "member": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              },
+              {
+                "relation": "member",
+                "type": "team"
+              }
+            ]
+          },
+          "parent_tenant": {
+            "directly_related_user_types": [
+              {
+                "type": "tenant"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "member": {
+          "this": {}
+        },
+        "parent_tenant": {
+          "this": {}
+        }
+      },
+      "type": "team"
+    },
+    {
+      "metadata": {
+        "relations": {
+          "parent_folder": {
+            "directly_related_user_types": [
+              {
+                "type": "folder"
+              }
+            ]
+          },
+          "parent_tenant": {
+            "directly_related_user_types": [
+              {
+                "type": "tenant"
+              }
+            ]
+          },
+          "viewer": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              },
+              {
+                "relation": "member",
+                "type": "team"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "parent_folder": {
+          "this": {}
+        },
+        "parent_tenant": {
+          "this": {}
+        },
+        "viewer": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "viewer"
+                  },
+                  "tupleset": {
+                    "relation": "parent_folder"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "type": "folder"
+    },
+    {
+      "metadata": {
+        "relations": {
+          "direct_viewer": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              },
+              {
+                "relation": "member",
+                "type": "team"
+              }
+            ]
+          },
+          "parent_folder": {
+            "directly_related_user_types": [
+              {
+                "type": "folder"
+              }
+            ]
+          },
+          "parent_tenant": {
+            "directly_related_user_types": [
+              {
+                "type": "tenant"
+              }
+            ]
+          },
+          "restricted_exclude": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              },
+              {
+                "relation": "member",
+                "type": "team"
+              }
+            ]
+          },
+          "viewer": {}
+        }
+      },
+      "relations": {
+        "direct_viewer": {
+          "this": {}
+        },
+        "parent_folder": {
+          "this": {}
+        },
+        "parent_tenant": {
+          "this": {}
+        },
+        "restricted_exclude": {
+          "this": {}
+        },
+        "viewer": {
+          "difference": {
+            "base": {
+              "intersection": {
+                "child": [
+                  {
+                    "union": {
+                      "child": [
+                        {
+                          "computedUserset": {
+                            "relation": "direct_viewer"
+                          }
+                        },
+                        {
+                          "tupleToUserset": {
+                            "computedUserset": {
+                              "relation": "viewer"
+                            },
+                            "tupleset": {
+                              "relation": "parent_folder"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "member"
+                      },
+                      "tupleset": {
+                        "relation": "parent_tenant"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "restricted_exclude"
+              }
+            }
+          }
+        }
+      },
+      "type": "document"
+    }
+  ]
+}

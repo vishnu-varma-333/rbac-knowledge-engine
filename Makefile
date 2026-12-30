@@ -1,0 +1,29 @@
+.PHONY: up down check test test-integration model model-check
+
+up:
+	docker compose up -d --wait
+
+down:
+	docker compose down
+
+check:
+	uv run ruff check .
+	uv run ruff format --check .
+	uv run mypy
+	uv run pytest -q
+
+test:
+	uv run pytest -q
+
+test-integration:
+	uv run pytest -q -m integration -s
+
+FGA_CLI = docker run --rm -v "$(CURDIR)/packages/authz:/w:ro" openfga/cli:v0.9.0
+TRANSFORM = $(FGA_CLI) model transform --file /w/model.fga | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin), indent=2, sort_keys=True))'
+
+model:
+	$(TRANSFORM) > packages/authz/src/rbac_authz/model.json
+
+# Fails if model.json was not regenerated after editing model.fga.
+model-check:
+	$(TRANSFORM) | diff - packages/authz/src/rbac_authz/model.json

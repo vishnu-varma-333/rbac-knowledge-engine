@@ -1,0 +1,28 @@
+model
+  schema 1.1
+
+type user
+
+type tenant
+  relations
+    define admin: [user]
+    define member: [user] or admin
+
+type team
+  relations
+    define parent_tenant: [tenant]
+    define member: [user, team#member]
+
+type folder
+  relations
+    define parent_tenant: [tenant]
+    define parent_folder: [folder]
+    define viewer: [user, team#member] or viewer from parent_folder
+
+type document
+  relations
+    define parent_tenant: [tenant]
+    define parent_folder: [folder]
+    define direct_viewer: [user, team#member]
+    define restricted_exclude: [user, team#member]
+    define viewer: ((direct_viewer or viewer from parent_folder) and member from parent_tenant) but not restricted_exclude
