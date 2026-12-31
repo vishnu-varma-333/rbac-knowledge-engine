@@ -16,7 +16,7 @@ from rbac_domain import Chunk, DocumentSource
 
 from rbac_parsing.anchors import section_anchor
 
-PARSER_VERSION: str = "1"
+PARSER_VERSION: str = "2"
 """Bump on any change that can alter chunk boundaries, anchors or ids."""
 
 _PREAMBLE = "preamble"
@@ -261,6 +261,8 @@ def chunk_document(doc: DocumentSource, max_chars: int = 1600) -> tuple[Chunk, .
     top_level = _blocks(tokens, len(source.lines))
     chunks: list[Chunk] = []
     cursor = 0
+    # Byte offsets are counted forwards from the last chunk, so the text is encoded once.
+    counted_chars = counted_bytes = 0
     for section in _sections(source, list(_headings(tokens))):
         children: list[_Block] = []
         while cursor < len(top_level) and top_level[cursor].start < section.end:
@@ -269,6 +271,9 @@ def chunk_document(doc: DocumentSource, max_chars: int = 1600) -> tuple[Chunk, .
         root = _Block(section.start, section.end, children=children)
         for part, (first, last) in enumerate(_split(source, root, max_chars)):
             start_char, end_char = source.offsets(first, last)
+            text = doc.content[start_char:end_char]
+            start_byte = counted_bytes + len(doc.content[counted_chars:start_char].encode())
+            counted_chars, counted_bytes = end_char, start_byte + len(text.encode())
             chunks.append(
                 Chunk(
                     chunk_id=_chunk_id(doc, section.anchor, part),
@@ -277,11 +282,13 @@ def chunk_document(doc: DocumentSource, max_chars: int = 1600) -> tuple[Chunk, .
                     section_anchor=section.anchor,
                     heading_path=section.heading_path,
                     ordinal=len(chunks),
-                    text=doc.content[start_char:end_char],
+                    text=text,
                     start_char=start_char,
                     end_char=end_char,
                     start_line=first + 1,
                     end_line=last + 1,
+                    start_byte=start_byte,
+                    end_byte=counted_bytes,
                 )
             )
     return tuple(chunks)

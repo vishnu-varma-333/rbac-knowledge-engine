@@ -131,7 +131,7 @@ async def test_trace_gives_the_callers_hits_and_nothing_about_denials(
     denied = await client.post("/trace", json=body, headers=auth("dev-maya"))
     assert denied.json()["hits"] == []
     # No counts of what was seen, checked or denied, and no text.
-    assert set(denied.json()) == {"reranked", "hits", "timings_ms"}
+    assert set(denied.json()) == {"reranked", "hits", "timings_ms", "notes"}
     assert SECRET_DOC not in denied.text and SECRET_TEXT not in denied.text
 
 

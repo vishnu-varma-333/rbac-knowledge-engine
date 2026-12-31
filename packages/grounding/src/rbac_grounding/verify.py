@@ -144,6 +144,8 @@ def _claim(draft: DraftClaim, chunks: Mapping[str, RetrievedChunk], question: st
             quote=_verbatim(quote, chunk.text),
             start_line=chunk.start_line,
             end_line=chunk.end_line,
+            start_byte=chunk.start_byte,
+            end_byte=chunk.end_byte,
         )
         if citation not in citations:
             citations.append(citation)

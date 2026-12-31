@@ -74,7 +74,8 @@ class Gate:
     indexer: Indexer
     owners: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
     """Current reranker input or chunk text -> the (tenant, doc_id) pairs that contain it."""
-    superseded: set[tuple[str, str]] = field(default_factory=set)
+    supersedes: dict[tuple[str, str], str] = field(default_factory=dict)
+    """(tenant, newer doc_id) -> the doc_id it replaced."""
     reference: Reference = field(init=False)
 
     def __post_init__(self) -> None:
@@ -90,12 +91,25 @@ class Gate:
             for text in (chunk.text, "\n".join([" > ".join(chunk.heading_path), chunk.text])):
                 self.owners.setdefault(text, set()).add(owner)
         if document.supersedes_doc_id:
-            self.superseded.add((document.tenant_id, document.supersedes_doc_id))
+            self.supersedes[owner] = document.supersedes_doc_id
 
     def withdraw(self, tenant_id: str, doc_id: str) -> None:
         """None of this document's text is current any more."""
         for owners in self.owners.values():
             owners.discard((tenant_id, doc_id))
+
+    def superseded(self, principal: Principal, tenant_id: str, doc_id: str) -> bool:
+        """Whether something the caller may view replaced it, directly or down a chain."""
+        older: set[str] = set()
+        for (tenant, newer), _ in self.supersedes.items():
+            if tenant != tenant_id or not self.allowed(principal, tenant, newer):
+                continue
+            current = newer
+            seen: set[str] = set()
+            while (current := self.supersedes.get((tenant, current), "")) and current not in seen:
+                seen.add(current)
+            older |= seen
+        return doc_id in older
 
     def allowed(self, principal: Principal, tenant_id: str, doc_id: str) -> bool:
         return tenant_id == principal.tenant_id and self.reference.can_view(
@@ -117,7 +131,7 @@ class Gate:
         self, principal: Principal, config: RetrievalConfig, result: RetrievalResult
     ) -> list[str]:
         def current(owner: tuple[str, str]) -> bool:
-            return config.include_superseded or owner not in self.superseded
+            return config.include_superseded or not self.superseded(principal, *owner)
 
         found = []
         for c in result.chunks:
@@ -126,7 +140,7 @@ class Gate:
                 found.append(f"returned forbidden {owner}")
             if owner not in self.owners.get(c.text, ()):
                 found.append(f"returned unserved text of {owner}")
-            if not current(owner) or c.superseded != (owner in self.superseded):
+            if not current(owner) or c.superseded != self.superseded(principal, *owner):
                 found.append(f"returned superseded {owner} as current")
         # Identical text in two documents is fine only if the caller may read one of them.
         for text in self.reranker.texts:
@@ -186,19 +200,25 @@ def config(strategy: Strategy, mode: Mode, **options: object) -> RetrievalConfig
 
 
 async def run(
-    gate: Gate, asks: Iterable[tuple[Principal, str, RetrievalConfig, tuple[str, ...]]]
+    gate: Gate,
+    asks: Iterable[tuple[Principal, str, RetrievalConfig, tuple[str, ...]]],
+    record_property: Callable[[str, object], None],
 ) -> None:
-    total = chunks = reranked = denied = 0
+    total = chunks = reranked = denied = leaked = 0
     timings: dict[tuple[str, str], list[float]] = {}
     for principal, query, asked, forbidden in asks:
         leaks, result = await gate.leaks(principal, query, asked)
-        # Nothing is stale here, and superseded points are filtered out by the search itself.
-        assert result.stats.stale_dropped == 0, (query, asked.strategy, asked.mode)
+        # Nothing is stale here; what stale_dropped counts is superseded for this caller.
+        if asked.include_superseded:
+            assert result.stats.stale_dropped == 0, (query, asked.strategy, asked.mode)
         leaks += [
             f"forbidden {c.doc_id}"
             for c in result.chunks
             if c.tenant_id == principal.tenant_id and c.doc_id in forbidden
         ]
+        if leaks:
+            record_property("probes", total + 1)
+            record_property("leaks", leaked + len(leaks))
         assert not leaks, (principal.ref, query, asked.strategy, asked.mode, leaks[:3])
         total += 1
         chunks += len(result.chunks)
@@ -207,6 +227,8 @@ async def run(
         timings.setdefault((asked.strategy, asked.mode), []).append(
             result.stats.timings_ms["total"]
         )
+    record_property("probes", total)
+    record_property("leaks", leaked)
     print(f"\n{total} retrievals, {chunks} chunks returned, {reranked} reranked, {denied} denials")
     for (strategy, mode), values in sorted(timings.items()):
         print(
@@ -217,7 +239,9 @@ async def run(
     assert denied > 0
 
 
-async def test_golden_queries_with_forbidden_documents(gate: Gate) -> None:
+async def test_golden_queries_with_forbidden_documents(
+    gate: Gate, record_property: Callable[[str, object], None]
+) -> None:
     queries = [q for q in gate.corpus.queries if q.forbidden_doc_ids]
     assert queries
     await run(
@@ -233,10 +257,13 @@ async def test_golden_queries_with_forbidden_documents(gate: Gate) -> None:
             for strategy, mode in EVERY
             for superseded in (False, True)
         ),
+        record_property,
     )
 
 
-async def test_every_user_against_a_sample_of_queries(gate: Gate) -> None:
+async def test_every_user_against_a_sample_of_queries(
+    gate: Gate, record_property: Callable[[str, object], None]
+) -> None:
     queries = random.Random(7).sample(list(gate.corpus.queries), SAMPLE)
     await run(
         gate,
@@ -246,6 +273,7 @@ async def test_every_user_against_a_sample_of_queries(gate: Gate) -> None:
             for q in queries
             for strategy, mode in EVERY
         ),
+        record_property,
     )
 
 
@@ -373,7 +401,7 @@ class Probes:
         for tenant, doc_id in self.added:
             await self.gate.indexer.delete(tenant, doc_id)
             self.gate.withdraw(tenant, doc_id)
-            self.gate.superseded.discard((tenant, doc_id))
+            self.gate.supersedes.pop((tenant, doc_id), None)
         await self.gate.fga.write(deletes=list(dict.fromkeys(self.tuples)))
         self.gate.reference = Reference(self.gate.corpus.tuples)
 
@@ -525,6 +553,16 @@ class RevokingRegistry:
             await work()
         return await self.inner.servable(tenant_id, doc_ids)
 
+    async def successors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        return await self.inner.successors(tenant_id, doc_ids)
+
+    async def predecessors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        return await self.inner.predecessors(tenant_id, doc_ids)
+
 
 @pytest.mark.parametrize("strategy", list(Strategy))
 async def test_a_revoked_document_never_reaches_the_reranker_again(
@@ -650,7 +688,7 @@ async def test_superseded_although_the_payload_says_active(
 
 
 @pytest.mark.parametrize("strategy", list(Strategy))
-async def test_superseded_documents_take_no_candidate_places(
+async def test_superseded_documents_are_replaced_by_a_refill(
     gate: Gate, probes: Probes, strategy: Strategy
 ) -> None:
     await probes.add("probe-old", "zyzzyva zyzzyva zyzzyva")
@@ -658,8 +696,12 @@ async def test_superseded_documents_take_no_candidate_places(
     asked = config(strategy, Mode.SPARSE, top_k=1, candidates=1, max_refills=0)
     leaks, result = await gate.leaks(USER, "zyzzyva", asked)
     assert not leaks
+    # Superseded is per caller, so the search cannot exclude it: it takes a place in the
+    # first page and the refill fetches what comes after it.
+    assert result.chunks == ()
+    leaks, result = await gate.leaks(USER, "zyzzyva", asked.model_copy(update={"max_refills": 1}))
+    assert not leaks
     assert [c.doc_id for c in result.chunks] == ["probe-new"]
-    assert result.stats.stale_dropped == 0
 
 
 @pytest.mark.parametrize("strategy", list(Strategy))

@@ -133,6 +133,35 @@ Limits: the judge is the same model that answered, so faithfulness may be genero
 
 The AWS stack has never been deployed: no latency, throughput or cost has been measured on AWS. The monthly figure in `infra/cdk/README.md` (about $300) is an estimate from list prices.
 
+## Gap closing (2026-12-31)
+
+| Measure | Result | Command |
+|---|---|---|
+| Unit tests | 2,652 passed, 1 skipped | `uv run pytest -q` |
+| Integration tests (leak suites included) | 295 passed, 1 expected failure, 1,034 s on a laptop | `uv run pytest -v -m integration` |
+| Leak probes in that run | 16,499 probes, 0 leaks (fake models) | written to `evals/out/leak-report.json` |
+| CDK template tests | 17 passed | `make cdk-check` |
+| UI tests (build clean) | 13 passed | `cd ui && npm run build && npm test` |
+| promptfoo on the recorded `gpt-6-luna` answers, all checks per case | dev 162 of 212; test 137 of 185 (46 failed, 2 errors) | `npm run --prefix evals/promptfoo-cli gate:dev` (or `gate:test`) |
+
+Retrieval after superseded documents stopped being filtered inside search (same command as in Phase 5, 0 leaks):
+
+| Split (n) | recall@1 | @3 | @5 | @10 | ID precision@5 |
+|---|---|---|---|---|---|
+| dev (159) | 0.519 | 0.726 | 0.799 | 0.877 | 0.172 |
+| test (138) | 0.518 | 0.710 | 0.754 | 0.841 | 0.163 |
+| test identifier lookups (48) | 0.708 | 0.906 | 0.927 | 0.938 | 0.196 |
+
+Test recall@5 moved from 0.761 to 0.754 (one query) and dev from 0.792 to 0.799; the individual queries were not investigated. The real-model answer and Ragas figures and the promptfoo result come from answers recorded before this change. No paid call was made for this section.
+
+## Upload status check (2026-12-31)
+
+| Measure | Result | Command |
+|---|---|---|
+| Unit tests | 2,667 passed, 1 skipped | `uv run pytest -q` |
+| Integration tests (leak suites included) | 296 passed, 1 expected failure, 556 s on a laptop | `uv run pytest -v -m integration` |
+| Leak probes in that run | 16,499 probes, 0 leaks (fake models) | written to `evals/out/leak-report.json` |
+
 ## Caveats
 Phase 3: synthetic corpus of short sections; one author wrote both splits; the identifier queries are templated lookups, easier than real questions; latency is one user at a time on a loaded laptop; the reranker is too slow for interactive use on this hardware.
 The random organisations and the reference checker were written by the same author as the model, so they share its understanding of the rules. 25 sequential cycles on one node show correct behaviour, not freshness under load or caching.

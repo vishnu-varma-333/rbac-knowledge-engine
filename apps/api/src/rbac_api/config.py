@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from rbac_index import DEFAULT_COLLECTION, DEFAULT_DSN, DEFAULT_QDRANT
 from rbac_ingest.queue import DEFAULT_REDIS, DEFAULT_STREAM
 
+from rbac_api.leak_report import DEFAULT_PATH as DEFAULT_LEAK_REPORT
+
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 MIN_SECRET_BYTES = 32
 
@@ -48,6 +50,11 @@ _ENV = {
     "sqs_dead_letter_url": "KB_SQS_DLQ_URL",
     "s3_bucket": "KB_S3_BUCKET",
     "qdrant_api_key": "KB_QDRANT_API_KEY",
+    "denial_retention_days": "RBAC_DENIAL_RETENTION_DAYS",
+    "leak_report_path": "RBAC_LEAK_REPORT",
+    "langfuse_url": "RBAC_LANGFUSE_URL",
+    "langfuse_public_key": "RBAC_LANGFUSE_PUBLIC_KEY",
+    "langfuse_secret_key": "RBAC_LANGFUSE_SECRET_KEY",
 }
 
 
@@ -104,6 +111,14 @@ class Settings(BaseModel):
     sqs_dead_letter_url: str | None = None
     s3_bucket: str | None = None
     """Where SQS ingestion keeps document bodies."""
+    denial_retention_days: int = Field(default=30, ge=1, le=3650)
+    """How long GET /audit keeps an entry of the denied-access log after its last attempt."""
+    leak_report_path: str = DEFAULT_LEAK_REPORT
+    """Where the eval suite wrote its last summary; relative to the working directory."""
+    langfuse_url: str | None = None
+    """Traces (ids, scores, times) go here when this and both keys are set. Off by default."""
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -122,6 +137,14 @@ class Settings(BaseModel):
             # Whoever can alter the keys on the way can sign tokens for anyone.
             if not url.hostname or not (url.scheme == "https" or local):
                 raise ValueError("RBAC_JWT_JWKS_URL must be https (http only on loopback)")
+        given = (self.langfuse_url, self.langfuse_public_key, self.langfuse_secret_key)
+        if any(given) and not all(given):
+            raise ValueError("set all of RBAC_LANGFUSE_URL, _PUBLIC_KEY and _SECRET_KEY, or none")
+        if self.langfuse_url is not None:
+            url = urlsplit(self.langfuse_url)
+            local = url.scheme == "http" and url.hostname in LOOPBACK_HOSTS
+            if not url.hostname or not (url.scheme == "https" or local):
+                raise ValueError("RBAC_LANGFUSE_URL must be https (http only on loopback)")
         if self.dev_test_principal and self.host not in LOOPBACK_HOSTS:
             raise ValueError("RBAC_DEV_TEST_PRINCIPAL needs a loopback RBAC_HOST")
         if self.dev_trace and self.host not in LOOPBACK_HOSTS:

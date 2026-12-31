@@ -38,6 +38,7 @@ def assert_invariants(content: str, chunks: tuple[Chunk, ...]) -> None:
     for ordinal, c in enumerate(chunks):
         assert c.ordinal == ordinal
         assert c.text == content[c.start_char : c.end_char]
+        assert content.encode()[c.start_byte : c.end_byte] == c.text.encode()
         assert c.text.strip()
         assert c.start_char >= covered_to, "chunks overlap or are out of order"
         assert not content[covered_to : c.start_char].strip(), "text was dropped"
@@ -347,3 +348,23 @@ def test_a_leading_rule_followed_by_prose_is_not_front_matter() -> None:
 def test_a_heading_after_a_blank_line_ends_the_front_matter_guess() -> None:
     chunks = chunk_document(document("---\nNote: x\n\n# Heading\n- item\n---\n"))
     assert "heading" in [chunk.section_anchor for chunk in chunks]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("bom", ["", "\ufeff"])
+def test_byte_spans_index_the_utf8_source(bom: str, newline: str) -> None:
+    """Two, three and four byte characters before and inside chunks."""
+    lines = ["# Ünïcode — 设计", "", "Café ≠ cafe\u0301 🚀 rocket.", "", "## Zweite Überschrift"]
+    lines += ["", "数据保留三十天。", "", "- naïve 👩‍💻 entry", "- plain entry", ""]
+    content = bom + newline.join(lines * 3)
+    encoded = content.encode("utf-8")
+
+    for max_chars in (1, 20, 1600):
+        chunks = chunk(content, max_chars)
+        assert chunks
+        for c in chunks:
+            assert encoded[c.start_byte : c.end_byte].decode("utf-8") == c.text
+            assert c.start_byte == len(content[: c.start_char].encode("utf-8"))
+            assert c.end_byte == len(content[: c.end_char].encode("utf-8"))
+            assert c.end_byte - c.start_byte >= c.end_char - c.start_char
+        assert any(c.end_byte > c.end_char for c in chunks)

@@ -21,15 +21,17 @@ from rbac_retrieval import RetrievalError
 from redis.exceptions import RedisError
 from starlette.exceptions import HTTPException
 
-from rbac_api import logs
+from rbac_api import leak_report, logs
 from rbac_api.admin import AccessOverview
 from rbac_api.auth import InvalidToken, JwtVerifier
 from rbac_api.config import LOOPBACK_HOSTS, Settings
+from rbac_api.denials import Denial, surface
 from rbac_api.documents import DocumentView
 from rbac_api.errors import MESSAGES, ApiError, code_for
 from rbac_api.middleware import RequestMiddleware, error_body
 from rbac_api.ratelimit import RateLimiter
 from rbac_api.services import Probe, Services
+from rbac_api.status import DocumentStatus
 from rbac_api.trace import Trace, trace_of
 
 TEST_PRINCIPAL_HEADER = "x-test-principal"
@@ -77,6 +79,10 @@ class DocumentAccepted(BaseModel):
 class AuditLog(BaseModel):
     records: tuple[AclRecord, ...]
     uploads: tuple[UploadRecord, ...]
+    denials: tuple[Denial, ...] = ()
+    """Refused documents, latest first. See rbac_api.denials for what counts."""
+    leak_tests: leak_report.LeakReport | None = None
+    """The eval suite's last summary. None: there is none on this server."""
 
 
 class Health(BaseModel):
@@ -223,7 +229,8 @@ def create_app(
     @app.post("/query")
     async def query(body: QueryRequest, caller: Caller, request: Request) -> QueryResponse:
         async with asyncio.timeout(settings.request_timeout_s):
-            answer = await services.answering.answer(caller, body.question)
+            with surface("POST /query"):
+                answer = await services.answering.answer(caller, body.question)
         request.state.outcome = answer.outcome.value
         # Ties the service's own log lines to ours.
         logs.event("query", request_id=request.state.request_id, answer_id=answer.request_id)
@@ -241,9 +248,15 @@ def create_app(
 
     @app.get("/audit")
     async def audit(caller: Caller, limit: Annotated[int, Query(ge=1, le=500)] = 100) -> AuditLog:
+        # history() first: it refuses anyone who is not an admin of their tenant.
+        records = await services.acl.history(caller, limit)
+        uploads = await services.acl.uploads(caller, limit)
+        denials = services.denials
         return AuditLog(
-            records=tuple(await services.acl.history(caller, limit)),
-            uploads=tuple(await services.acl.uploads(caller, limit)),
+            records=tuple(records),
+            uploads=tuple(uploads),
+            denials=tuple(await denials.recent(caller.tenant_id, limit)) if denials else (),
+            leak_tests=await asyncio.to_thread(leak_report.load, settings.leak_report_path),
         )
 
     @app.get("/admin/access")
@@ -259,8 +272,20 @@ def create_app(
                 raise ApiError("NOT_FOUND")
             config = services.search_config
             async with asyncio.timeout(settings.request_timeout_s):
-                result = await services.retrieval.retrieve(caller, body.question, config)
-            return trace_of(result, config.rerank)
+                with surface("POST /trace"):
+                    result = await services.retrieval.retrieve(caller, body.question, config)
+                    notes = await services.retrieval.replaced(
+                        caller, sorted({c.doc_id for c in result.chunks})
+                    )
+                    # The lookup took time: check again that all of it may still be shown.
+                    if not await services.retrieval.unchanged(
+                        caller,
+                        result.chunks,
+                        include_superseded=config.include_superseded,
+                        also={note.doc_id for note in notes},
+                    ):
+                        result, notes = result.model_copy(update={"chunks": ()}), ()
+            return trace_of(result, config.rerank, notes)
 
     @app.post("/documents", status_code=202)
     async def add_document(
@@ -288,10 +313,19 @@ def create_app(
     @app.get("/documents/{doc_id}")
     async def read_document(doc_id: str, caller: Caller) -> DocumentView:
         async with asyncio.timeout(settings.request_timeout_s):
-            view = await services.documents.read(caller, doc_id)
+            with surface("GET /documents"):
+                view = await services.documents.read(caller, doc_id)
         if view is None:
             raise ApiError("NOT_FOUND")
         return view
+
+    @app.get("/documents/{doc_id}/status")
+    async def document_status(doc_id: str, caller: Caller) -> DocumentStatus:
+        async with asyncio.timeout(settings.request_timeout_s):
+            found = await services.status.read(caller, doc_id)
+        if found is None:
+            raise ApiError("NOT_FOUND")
+        return found
 
     @app.get("/healthz")
     async def health() -> Health:

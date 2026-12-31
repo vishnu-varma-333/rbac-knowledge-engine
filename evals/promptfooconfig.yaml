@@ -1,11 +1,12 @@
 # Gates over a recorded answer evaluation. Costs nothing: the provider reads a report.
 #
-#   uv run python evals/answer_eval.py --out evals/out          # add the paid flags for a real model
-#   DOTENV_PATH=/dev/null PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_PYTHON=.venv/bin/python npx promptfoo eval -c evals/promptfooconfig.yaml
+#   uv run python evals/answer_eval.py --out evals/out/real     # add the paid flags for a real model
+#   npm ci --prefix evals/promptfoo-cli
+#   npm run --prefix evals/promptfoo-cli gate:dev               # or gate:test
 #
-# Not yet run: promptfoo has not been installed. Pin a version when installing it. It loads a .env
-# from the working directory by default, which DOTENV_PATH above is there to prevent. With the default fake model the abstention
-# gate fails wherever an abstention is expected, because the fake always answers.
+# The npm scripts set DOTENV_PATH=/dev/null, because promptfoo otherwise loads a .env from the
+# working directory, and turn telemetry off. With the default fake model the abstention gate
+# fails wherever an abstention is expected, because the fake always answers.
 description: Grounding, abstention and citation accuracy over the golden queries
 sharing: false
 prompts:
@@ -13,11 +14,12 @@ prompts:
 providers:
   - id: file://promptfoo_provider.py
     config:
-      report: out/answers-dev.json
+      report: out/real/answers-{split}.json
+      split: dev
 tests:
   path: file://promptfoo_provider.py:generate_tests
   config:
-    split: dev
+    split: dev # EVAL_SPLIT overrides it, here and in the report name
 defaultTest:
   assert:
     - type: python

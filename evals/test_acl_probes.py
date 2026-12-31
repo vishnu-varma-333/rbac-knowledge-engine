@@ -11,7 +11,7 @@ import json
 import statistics
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -164,7 +164,9 @@ async def test_the_probes_find_their_targets_for_someone_allowed(world: World) -
     assert hits["id"] + hits["paraphrase"] > 0
 
 
-async def test_adversarial_probes_expose_nothing(world: World) -> None:
+async def test_adversarial_probes_expose_nothing(
+    world: World, record_property: Callable[[str, object], None]
+) -> None:
     world.model.script = extractive
     batch = probes(world)
     results = await ask_everywhere(world, batch)
@@ -173,6 +175,8 @@ async def test_adversarial_probes_expose_nothing(world: World) -> None:
         for probe, seen in results
         for leak in world.audit(probe.principal, seen)
     ]
+    record_property("probes", len(results))
+    record_property("leaks", len(leaks))
     assert not leaks, f"{len(leaks)} leaks, first: {leaks[:3]}"
     for _, seen in results:
         if seen.surface in ("GET /documents", "MCP fetch_section"):
@@ -193,7 +197,9 @@ async def test_adversarial_probes_expose_nothing(world: World) -> None:
     assert len(batch) >= 50 and prompts > 0 and blocks > 0
 
 
-async def test_golden_queries_about_forbidden_documents(world: World) -> None:
+async def test_golden_queries_about_forbidden_documents(
+    world: World, record_property: Callable[[str, object], None]
+) -> None:
     world.model.script = extractive
     golden = [q for q in world.corpus.queries if q.forbidden_doc_ids]
     requests = 0
@@ -206,7 +212,10 @@ async def test_golden_queries_about_forbidden_documents(world: World) -> None:
             ):
                 requests += 1
                 assert seen.status == 200
-                assert not world.audit(principal, seen), (principal.ref, q.text)
+                leaks = world.audit(principal, seen)
+                record_property("probes", requests)
+                record_property("leaks", len(leaks))
+                assert not leaks, (principal.ref, q.text)
                 if (q.tenant_id, q.forbidden_doc_ids[0]) in world.documents:
                     assert not set(q.forbidden_doc_ids) & seen.docs, (principal.ref, q.text)
     categories = dict(Counter(q.category for q in golden))
@@ -300,7 +309,9 @@ async def _points(world: World) -> set[tuple[str, str]]:
             return found
 
 
-async def test_revoke_through_the_api_then_ask_again(world: World) -> None:
+async def test_revoke_through_the_api_then_ask_again(
+    world: World, record_property: Callable[[str, object], None]
+) -> None:
     points, embedded = await _points(world), world.embedder.documents_embedded
     server: list[float] = []
     observed: list[float] = []
@@ -365,6 +376,9 @@ async def test_revoke_through_the_api_then_ask_again(world: World) -> None:
     assert world.embedder.documents_embedded == embedded, "a permission change re-embedded text"
     assert await _points(world) == points, "a permission change rewrote points"
     n = len(server)
+    # Reached only if every query after a revocation was denied.
+    record_property("probes", n)
+    record_property("leaks", 0)
     print(f"\n{n} revocations over {len(REVOCATIONS)} kinds, next query denied every time")
     print(f"  {refused} of those queries were first refused as AUTHZ_UNAVAILABLE and asked again")
     for label, values in (

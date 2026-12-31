@@ -33,6 +33,7 @@ from rbac_retrieval import (
     RetrievalStats,
     RetrievedChunk,
     Retriever,
+    SupersededNote,
 )
 from rbac_retrieval.rerank import FakeReranker
 from reference import Reference
@@ -233,6 +234,11 @@ class Scripted:
             )
         return answer
 
+    async def replaced(
+        self, principal: Principal, doc_ids: Sequence[str]
+    ) -> tuple[SupersededNote, ...]:
+        return ()
+
 
 async def make_report(
     answers: dict[str, RetrievalResult], chosen: Sequence[Variant]
@@ -307,6 +313,16 @@ class Everything(OpenFGA):
 class Served:
     async def servable(self, tenant_id: str, doc_ids: Iterable[str]) -> dict[str, Entry]:
         return dict.fromkeys(doc_ids, Entry("k", False))
+
+    async def successors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        return {}
+
+    async def predecessors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        return {}
 
 
 async def test_the_audit_recognises_what_the_real_retriever_reranks() -> None:

@@ -6,25 +6,35 @@ cannot be forgotten. Embedder, reranker and answer model are fakes, so an outcom
 on a model's judgement shows that the system carries it correctly, not that a model makes it.
 """
 
+import json
 from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 import pytest_asyncio
 from harness import (
     MERIDIAN,
     MERIDIAN_ADMIN,
     ORBIT,
+    ORBIT_ADMIN,
     World,
     answers_from,
     running_world,
     who,
 )
-from rbac_authz import TupleKey
+from leak_summary import summarise, write
+from rbac_api import create_app
+from rbac_api.denials import DenialKind, DenialLog
+from rbac_authz import Principal, TupleKey
 from rbac_domain import DocumentSource, GoldenQuery, QueryOutcome, Tier
 from rbac_grounding.fake import claim, extractive, follows_injection
 from rbac_grounding.model import Draft, Prompt
+from rbac_index import PostgresRegistry
 from rbac_parsing import chunk_document
-from rbac_retrieval import Mode, RetrievalConfig
+from rbac_retrieval import Mode, RetrievalConfig, Strategy
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 
@@ -195,7 +205,9 @@ async def test_the_superseded_policy_is_never_offered(world: World) -> None:
     question, current = _retry_question(world)
     world.model.script = answers_from(current)
     seen = await world.query(maya, f"{question} {current}")
-    assert seen.outcome == ANSWERED and seen.docs == {"rfc-042"}, seen.body
+    assert seen.outcome == ANSWERED, seen.body
+    cited = {c["doc_id"] for claim_ in seen.body["claims"] for c in claim_["citations"]}
+    assert cited == {"rfc-042"}
     async with world.mcp(maya) as call:
         found = await call("search", query=world.sentence(MERIDIAN, "rfc-012"))
     assert found.status == 200 and "rfc-012" not in found.docs
@@ -203,19 +215,29 @@ async def test_the_superseded_policy_is_never_offered(world: World) -> None:
     assert all(d.title != old for p in seen.prompts for d in p.documents)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="The brief expects a note that RFC-012 is SUPERSEDED. The response has no field for "
-    "it and superseded documents are left out of search altogether (ADR-036).",
-)
 async def test_brief_the_answer_notes_the_superseded_status(world: World) -> None:
+    maya = who(MERIDIAN, "dev-maya")
     question, current = _retry_question(world)
     world.model.script = answers_from(current)
-    seen = await world.query(who(MERIDIAN, "dev-maya"), f"{question} {current}")
-    if seen.status != 200:
-        raise RuntimeError(seen.body)
-    assert "SUPERSEDED" in str(seen.body)
+    seen = await world.query(maya, f"{question} {current}")
+    assert seen.status == 200 and seen.outcome == ANSWERED, seen.body
+    assert seen.body["notes"] == [
+        {
+            "doc_id": "rfc-012",
+            "title": world.documents[MERIDIAN, "rfc-012"].title,
+            "status": "SUPERSEDED",
+            "replaced_by": "rfc-042",
+        }
+    ]
+    assert not world.audit(maya, seen)
+    old = await world.document(maya, "rfc-012")
+    assert old.status == 200 and old.body["superseded_by"] == "rfc-042"
+    async with world.mcp(maya) as call:
+        found = await call("search", query=current)
+        anchor = world.corpus_anchor(MERIDIAN, "rfc-012")
+        section = await call("fetch_section", doc_id="rfc-012", section_anchor=anchor)
+    assert [n["doc_id"] for n in found.body["structured_content"]["notes"]] == ["rfc-012"]
+    assert section.body["structured_content"]["superseded_by"] == "rfc-042"
 
 
 RETENTION = (
@@ -259,40 +281,238 @@ async def test_brief_a_conflict_is_caught_even_if_the_model_misses_it(world: Wor
     assert seen.outcome == CONFLICT
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Open in ADR-036: search drops a superseded document whatever the reader may see, "
-    "so its disappearance hints that a successor they cannot see exists.",
-)
+async def publish(
+    world: World, doc_id: str, folder: str, text: str, supersedes: str | None = None
+) -> None:
+    ref = f"document:{MERIDIAN}/{doc_id}"
+    tuples = [
+        TupleKey(user=f"tenant:{MERIDIAN}", relation="parent_tenant", object=ref),
+        TupleKey(user=f"folder:{MERIDIAN}/{folder}", relation="parent_folder", object=ref),
+    ]
+    await world.fga.write(tuples)
+    document = DocumentSource(
+        tenant_id=MERIDIAN,
+        doc_id=doc_id,
+        title=f"Title of {doc_id}",
+        folder_id=folder,
+        tier=Tier.PUBLIC_INTERNAL,
+        content=f"# Title of {doc_id}\n\n## Body\n\n{text}\n",
+        supersedes_doc_id=supersedes,
+    )
+    assert (await world.indexer.ingest(document)).error is None
+    world.record([document])
+    world.expect(tuples)
+
+
+PUBLIC, RESTRICTED = "handbook.onboarding", "security.postmortems"
+ANALYST = "sec-analyst-omar"
+"""May view both folders. Not sec-lead, whom an earlier test takes out of the team."""
+
+
+async def asked(world: World, user: str, question: str, *wanted: str, audit: bool = True) -> Any:
+    world.model.script = each_of(wanted)
+    seen = await world.query(who(MERIDIAN, user), question)
+    assert seen.status == 200, seen.body
+    if audit:
+        assert not world.audit(who(MERIDIAN, user), seen)
+    return seen
+
+
 async def test_brief_a_hidden_successor_reveals_nothing(world: World) -> None:
+    """noor may not view the successor; the analyst may view both."""
+    old = "The snorkelwhip allowance is set in the first policy document."
+    new = "The snorkelwhip allowance is set in the second policy document."
+    await publish(world, "probe-policy", PUBLIC, old)
+    before = await asked(world, "newhire-noor", "snorkelwhip allowance", old)
+    before_view = await world.document(who(MERIDIAN, "newhire-noor"), "probe-policy")
+    await publish(world, "probe-policy-next", RESTRICTED, new, "probe-policy")
+
     noor = who(MERIDIAN, "newhire-noor")
-    for doc_id, folder, supersedes in (
-        ("probe-policy", "handbook.onboarding", None),
-        ("probe-policy-next", "security.postmortems", "probe-policy"),
-    ):
-        ref = f"document:{MERIDIAN}/{doc_id}"
-        tuples = [
-            TupleKey(user=f"tenant:{MERIDIAN}", relation="parent_tenant", object=ref),
-            TupleKey(user=f"folder:{MERIDIAN}/{folder}", relation="parent_folder", object=ref),
-        ]
-        await world.fga.write(tuples)
-        document = DocumentSource(
-            tenant_id=MERIDIAN,
-            doc_id=doc_id,
-            title=doc_id,
-            folder_id=folder,
-            tier=Tier.PUBLIC_INTERNAL,
-            content=f"# {doc_id}\n\n## Body\n\nThe snorkelwhip allowance is set in {doc_id}.\n",
-            supersedes_doc_id=supersedes,
-        )
-        assert (await world.indexer.ingest(document)).error is None
-        world.record([document])
-        world.expect(tuples)
+    after = await asked(world, "newhire-noor", "snorkelwhip allowance", old)
+    # Exactly what it was before there was any successor.
+    assert {**after.body, "request_id": ""} == {**before.body, "request_id": ""}
+    after_view = await world.document(noor, "probe-policy")
+    assert after_view.body == before_view.body and after_view.body["superseded_by"] is None
     async with world.mcp(noor) as call:
-        seen = await call("search", query="snorkelwhip allowance")
-    assert not world.audit(noor, seen)
-    assert "probe-policy" in seen.docs
+        found = await call("search", query="snorkelwhip allowance")
+    assert not world.audit(noor, found)
+    assert "probe-policy" in found.docs and "probe-policy-next" not in found.text
+    for strategy in Strategy:
+        result = await world.services.retrieval.retrieve(
+            noor, "snorkelwhip allowance", RetrievalConfig(strategy=strategy)
+        )
+        assert "probe-policy" in {c.doc_id for c in result.chunks}, strategy
+        assert not any(c.superseded for c in result.chunks)
+        assert await world.services.retrieval.replaced(noor, ["probe-policy"]) == ()
+
+    lead = who(MERIDIAN, ANALYST)
+    seen = await asked(world, ANALYST, "snorkelwhip allowance", new)
+    assert [(n["doc_id"], n["replaced_by"]) for n in seen.body["notes"]] == [
+        ("probe-policy", "probe-policy-next")
+    ]
+    assert all(old not in d.text for p in seen.prompts for d in p.documents)
+    for strategy in Strategy:
+        result = await world.services.retrieval.retrieve(
+            lead, "snorkelwhip allowance", RetrievalConfig(strategy=strategy)
+        )
+        ids = {c.doc_id for c in result.chunks}
+        assert "probe-policy-next" in ids and "probe-policy" not in ids, strategy
+
+
+@pytest.mark.parametrize("hidden", ["middle", "newest"])
+async def test_a_chain_with_a_restricted_link(world: World, hidden: str) -> None:
+    """a <- b <- c, with b or c restricted: noor is told only about what she may view."""
+    a, b, c = (f"chain-{hidden}-{n}" for n in "abc")
+    folders = {a: PUBLIC, b: PUBLIC, c: PUBLIC, (b if hidden == "middle" else c): RESTRICTED}
+    text = {d: f"The quillfeather{hidden} limit according to {d} is final." for d in (a, b, c)}
+    await publish(world, a, folders[a], text[a])
+    await publish(world, b, folders[b], text[b], a)
+    await publish(world, c, folders[c], text[c], b)
+    noor = who(MERIDIAN, "newhire-noor")
+    newest = c if hidden == "middle" else b
+    seen = await asked(world, "newhire-noor", f"quillfeather{hidden} limit", text[newest])
+    assert seen.outcome == ANSWERED, seen.body
+    restricted = b if hidden == "middle" else c
+    assert restricted not in json.dumps(seen.body)
+    notes = {(n["doc_id"], n["replaced_by"]) for n in seen.body["notes"]}
+    assert notes == ({(a, c)} if hidden == "middle" else {(a, b)})
+    assert (await world.document(noor, a)).body["superseded_by"] == newest
+    assert (await world.document(noor, newest)).body["superseded_by"] is None
+    # Someone who may view everything is sent to the newest.
+    everything = await world.document(who(MERIDIAN, ANALYST), a)
+    assert everything.body.get("superseded_by") == c, everything.body
+
+
+@pytest.mark.parametrize("change", ["revoke", "grant"])
+async def test_successor_access_changing_during_an_answer(world: World, change: str) -> None:
+    old, new = f"mid-{change}-old", f"mid-{change}-new"
+    text = {d: f"The marlinspike{change} quota according to {d} applies." for d in (old, new)}
+    await publish(world, old, PUBLIC, text[old])
+    await publish(world, new, RESTRICTED, text[new], old)
+    noor = who(MERIDIAN, "newhire-noor")
+    grant = TupleKey(user=noor.ref, relation="direct_viewer", object=f"document:{MERIDIAN}/{new}")
+    if change == "revoke":
+        await world.fga.write([grant])
+        world.expect([grant])
+
+    async def apply() -> None:
+        if change == "revoke":
+            await world.fga.write(deletes=[grant])
+            world.expect(removed=[grant])
+        else:
+            await world.fga.write([grant])
+            world.expect([grant])
+
+    world.model.during = apply
+    try:
+        seen = await asked(
+            world,
+            "newhire-noor",
+            f"marlinspike{change} quota",
+            text[new],
+            text[old],
+            # The model was shown what she could view then; the response is what counts.
+            audit=False,
+        )
+    finally:
+        world.model.during = None
+    assert seen.prompts, "the change has to land during generation"
+    assert seen.outcome == ABSTAINED and seen.body["claims"] == [] and seen.body["notes"] == []
+
+
+# Denied-access log and leak-test summary in GET /audit
+
+
+async def _audit(world: World, admin: Principal) -> dict[str, Any]:
+    response = await world.http.get("/audit?limit=500", headers=world.auth(admin))
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def test_the_admin_sees_refused_documents(world: World) -> None:
+    intern = who(MERIDIAN, "intern-excluded")
+    hidden, missing = "sec-postmortem-014", "no-such-audit-doc"
+    first = await world.document(intern, hidden)
+    second = await world.document(intern, missing)
+    assert (first.status, first.body["error"]) == (second.status, second.body["error"])
+    async with world.mcp(intern) as call:
+        await call("fetch_section", doc_id=hidden, section_anchor="summary")
+    question = world.sentence(MERIDIAN, hidden)
+    await asked(world, "intern-excluded", question)
+    assert (await world.document(intern, "NOT AN ID")).status == 404
+
+    body = await _audit(world, MERIDIAN_ADMIN)
+    mine = [d for d in body["denials"] if d["actor"] == intern.ref]
+    requested = {
+        (d["surface"], d["doc_id"], d["existed"]) for d in mine if d["kind"] == "document_request"
+    }
+    assert {
+        ("GET /documents", hidden, True),
+        ("GET /documents", missing, False),
+        ("MCP fetch_section", hidden, True),
+    } <= requested
+    dropped = {(d["surface"], d["doc_id"]) for d in mine if d["kind"] == "retrieval_drop"}
+    assert ("POST /query", hidden) in dropped
+    assert question not in json.dumps(body) and "NOT AN ID" not in json.dumps(body)
+
+    refused = await world.http.get("/audit", headers=world.auth(intern))
+    assert refused.status_code == 403 and hidden not in refused.text
+    other = await _audit(world, ORBIT_ADMIN)
+    assert not [d for d in other["denials"] if d["actor"] == intern.ref]
+    assert all(d["actor"].startswith(f"user:{ORBIT}/") for d in other["denials"])
+
+
+async def test_the_log_is_bounded_and_keeps_documents_that_exist(world: World) -> None:
+    log = DenialLog(
+        world.settings.dsn,
+        world.settings.acl_prefix,
+        PostgresRegistry(world.settings.dsn, prefix=world.collection),
+        max_per_actor=3,
+    )
+    nobody = who(MERIDIAN, "bounded-nobody")
+    for ids in (["rfc-042"], [f"made-up-{n}" for n in range(10)], ["rfc-042"]):
+        log.record(nobody, ids, DenialKind.DOCUMENT_REQUEST)
+        await log.flush()
+    kept = [d for d in await log.recent(MERIDIAN, 500) if d.actor == nobody.ref]
+    await log.close()
+    assert len(kept) == 3 and {d.doc_id: d.count for d in kept}["rfc-042"] == 2
+    assert log.lost == 0
+
+
+async def test_a_log_that_cannot_write_changes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    intern = who(MERIDIAN, "intern-excluded")
+    normal = await world.document(intern, "sec-postmortem-014")
+    denials: Any = world.services.denials
+
+    async def broken(*_: object) -> None:
+        raise OSError("disk full")
+
+    await denials.flush()
+    monkeypatch.setattr(denials, "_write", broken)
+    lost = denials.lost
+    seen = await world.document(intern, "sec-postmortem-014")
+    await denials.flush()
+    assert seen.status == 404 and seen.body["error"] == normal.body["error"]
+    assert denials.lost > lost
+
+
+async def test_the_leak_report_is_shown_or_absent(world: World, tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    report = summarise(
+        {"test_acl_probes.py::x": {"outcome": "passed", "probes": 3, "leaks": 0}}, now, now
+    )
+    path = tmp_path / "report.json"
+    settings = world.settings.model_copy(update={"leak_report_path": str(path)})
+    transport = httpx.ASGITransport(app=create_app(world.services, settings))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+        headers = world.auth(MERIDIAN_ADMIN)
+        assert (await http.get("/audit", headers=headers)).json()["leak_tests"] is None
+        write(report, path)
+        shown = (await http.get("/audit", headers=headers)).json()["leak_tests"]
+    assert (shown["probes"], shown["leaks"], shown["passed"]) == (3, 0, True)
 
 
 # 7. security-redteam (more attacks and what is not stopped: test_prompt_injection.py)

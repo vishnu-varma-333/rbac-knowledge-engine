@@ -15,6 +15,7 @@ from rbac_acl import AclService, PostgresOutbox
 from rbac_acl.memory import MemoryFga, MemoryOutbox
 from rbac_acl.store import TABLES
 from rbac_authz import AuthzUnavailable, OpenFGA, Principal, TupleKey
+from rbac_authz.client import ListResult
 
 DSN = "postgresql://kb:kb_local@127.0.0.1:15432/kb"
 FGA_URL = "http://127.0.0.1:18080"
@@ -65,6 +66,10 @@ class FaultyFga:
         if self.down:
             raise AuthzUnavailable("down")
         result: list[TupleKey] = await self.inner.read(obj, relation)
+        return result
+
+    async def list_objects(self, user: str, relation: str, object_type: str) -> ListResult:
+        result: ListResult = await self.inner.list_objects(user, relation, object_type)
         return result
 
 

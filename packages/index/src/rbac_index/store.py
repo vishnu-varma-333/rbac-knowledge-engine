@@ -159,6 +159,8 @@ class QdrantStore:
                     "end_line": chunk.end_line,
                     "start_char": chunk.start_char,
                     "end_char": chunk.end_char,
+                    "start_byte": chunk.start_byte,
+                    "end_byte": chunk.end_byte,
                 },
             )
             for chunk, embedding in zip(chunks, embeddings, strict=True)

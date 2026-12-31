@@ -46,12 +46,22 @@ class Authz(OpenFGA):
 class Registry:
     def __init__(self) -> None:
         self.served: dict[str, str] = {}
-        self.superseded: set[str] = set()
+        self.replaces: dict[str, str] = {}
+        """old -> the one document that replaced it."""
 
     async def servable(self, tenant_id: str, doc_ids: Iterable[str]) -> dict[str, Served]:
-        return {
-            d: Served(self.served[d], d in self.superseded) for d in doc_ids if d in self.served
-        }
+        return {d: Served(self.served[d], d in self.replaces) for d in doc_ids if d in self.served}
+
+    async def successors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        return {d: (self.replaces[d],) for d in doc_ids if d in self.replaces}
+
+    async def predecessors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        found = {new: tuple(o for o, n in self.replaces.items() if n == new) for new in doc_ids}
+        return {new: olds for new, olds in found.items() if olds}
 
 
 class World:
@@ -87,6 +97,8 @@ class World:
             end_char=len(text),
             start_line=1,
             end_line=1,
+            start_byte=0,
+            end_byte=len(text.encode()),
         )
         await self.store.upsert(doc, "k1", [chunk], self.embedder.embed_documents([text]), ACTIVE)
         self.registry.served[doc_id] = "k1"
@@ -161,7 +173,8 @@ async def delete(world: World) -> None:
 
 
 async def supersede(world: World) -> None:
-    world.registry.superseded.add("open")
+    world.registry.replaces["open"] = "successor"
+    world.authz.viewable.add("document:alpha/successor")
 
 
 @pytest.mark.parametrize("change", [revoke, edit, delete, supersede])

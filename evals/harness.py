@@ -418,7 +418,8 @@ async def running_world() -> AsyncIterator[World]:
 
 async def _drop_tables(dsn: str, name: str) -> None:
     async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
-        for table in ("documents", "migrations", *(f"acl_{t}" for t in ACL_TABLES.values())):
+        owned = (*ACL_TABLES.values(), "denials")
+        for table in ("documents", "migrations", *(f"acl_{t}" for t in owned)):
             await conn.execute(
                 sql.SQL("DROP TABLE IF EXISTS {} CASCADE").format(sql.Identifier(f"{name}_{table}"))
             )

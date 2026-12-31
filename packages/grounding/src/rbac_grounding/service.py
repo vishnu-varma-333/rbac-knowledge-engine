@@ -12,13 +12,13 @@ claim can draw on a block it does not cite.
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from rbac_authz import AuthzUnavailable, Principal
 from rbac_domain import QueryOutcome
-from rbac_retrieval import RetrievalConfig, RetrievedChunk, Retrieving
+from rbac_retrieval import RetrievalConfig, RetrievedChunk, Retrieving, SupersededNote
 
 from rbac_grounding.model import AnswerModel, AnswerUnavailable, OutputRejected, Usage
 from rbac_grounding.prompt import build_prompt
@@ -57,6 +57,7 @@ class GroundingRetriever(Retrieving, Protocol):
         chunks: Sequence[RetrievedChunk],
         *,
         include_superseded: bool = False,
+        also: Collection[str] = (),
     ) -> bool:
         """See rbac_retrieval.Retriever.unchanged."""
 
@@ -113,17 +114,23 @@ class AnswerService:
         if any(chunk.tenant_id != principal.tenant_id for chunk in chunks):
             raise RuntimeError("retrieval returned a chunk outside the caller's tenant")
 
+        notes: tuple[SupersededNote, ...] = ()
         top = max((chunk.score for chunk in chunks), default=None)
         if top is None or (self._floor is not None and not top >= self._floor):
             reason = "no_chunks" if top is None else "below_floor"
             verdict = Verdict(QueryOutcome.ABSTAINED_INSUFFICIENT_EVIDENCE, reason=reason)
         else:
             verdict = await self._drafted(request_id, principal, question, chunks)
-            if verdict.claims and not await self._still_allowed(principal, chunks):
-                # The same response as for evidence that never existed.
-                verdict = Verdict(
-                    QueryOutcome.ABSTAINED_INSUFFICIENT_EVIDENCE, reason="changed_during_answer"
-                )
+            if verdict.claims:
+                cited = {c.doc_id for claim in verdict.claims for c in claim.citations}
+                notes, allowed = await self._confirm(principal, chunks, sorted(cited))
+                if not allowed:
+                    # The same response as for evidence that never existed.
+                    notes = ()
+                    verdict = Verdict(
+                        QueryOutcome.ABSTAINED_INSUFFICIENT_EVIDENCE,
+                        reason="changed_during_answer",
+                    )
 
         logger.info(
             "answer request_id=%s tenant=%s user=%s outcome=%s reason=%s top_score=%s chunks=%s",
@@ -136,7 +143,9 @@ class AnswerService:
             ",".join(chunk.chunk_id for chunk in chunks),
         )
         claims: tuple[Claim, ...] = verdict.claims
-        return QueryResponse(request_id=request_id, outcome=verdict.outcome, claims=claims)
+        return QueryResponse(
+            request_id=request_id, outcome=verdict.outcome, claims=claims, notes=notes
+        )
 
     async def _drafted(
         self,
@@ -165,11 +174,21 @@ class AnswerService:
         by_ref = {d.ref: chunk for d, chunk in zip(prompt.documents, chunks, strict=True)}
         return verify(output.draft, by_ref, question)
 
-    async def _still_allowed(self, principal: Principal, chunks: Sequence[RetrievedChunk]) -> bool:
+    async def _confirm(
+        self, principal: Principal, chunks: Sequence[RetrievedChunk], cited: Sequence[str]
+    ) -> tuple[tuple[SupersededNote, ...], bool]:
+        """The notes for the cited documents, and whether everything may still be returned.
+
+        The re-check comes last and covers the documents the notes name as well.
+        """
         try:
             async with asyncio.timeout(self._recheck_timeout_s):
-                return await self._retriever.unchanged(
-                    principal, chunks, include_superseded=self._config.include_superseded
+                notes = await self._retriever.replaced(principal, cited)
+                return notes, await self._retriever.unchanged(
+                    principal,
+                    chunks,
+                    include_superseded=self._config.include_superseded,
+                    also={note.doc_id for note in notes},
                 )
         except TimeoutError as error:
             raise AuthzUnavailable("re-check deadline exceeded") from error

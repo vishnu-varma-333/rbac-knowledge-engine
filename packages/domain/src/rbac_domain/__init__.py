@@ -20,6 +20,10 @@ class Tier(StrEnum):
     RESTRICTED_SECURITY = "RESTRICTED_SECURITY"
 
 
+class PolicyViolation(Exception):
+    """The document may not be published as submitted. Messages carry ids only, never text."""
+
+
 class IngestState(StrEnum):
     PENDING_INGEST = "PENDING_INGEST"
     INDEXED = "INDEXED"
@@ -75,6 +79,10 @@ class Chunk(Model):
     start_line: int
     """1-based, inclusive."""
     end_line: int
+    start_byte: int
+    """The same span as start_char and end_char, as offsets [start_byte, end_byte) into the
+    UTF-8 encoding of the source."""
+    end_byte: int
 
 
 class Split(StrEnum):

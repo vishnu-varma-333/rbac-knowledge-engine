@@ -1,13 +1,14 @@
 """The Qdrant side of retrieval: the filters and the three search modes.
 
 Every query, and every prefetch inside one, carries the tenant filter. Nothing here decides
-who may see a document: a scope only narrows what is searched.
+who may see a document: a scope only narrows what is searched. The payload status is not
+filtered on: whether a document is superseded depends on the caller.
 """
 
 from collections.abc import Collection
 
 from qdrant_client import AsyncQdrantClient, models
-from rbac_index import ACTIVE, DENSE, SPARSE, Embedding
+from rbac_index import DENSE, SPARSE, Embedding
 
 from rbac_retrieval.types import Mode, RetrievalConfig
 
@@ -29,8 +30,6 @@ def candidate_filter(
 ) -> models.Filter:
     """The caller's tenant, narrowed by scope, without points or documents already ruled out."""
     must: list[models.Condition] = [_value("tenant_id", tenant_id)]
-    if not config.include_superseded:
-        must.append(_value("status", ACTIVE))
     if scope is not None:
         must.append(scope)
     must_not: list[models.Condition] = []

@@ -104,6 +104,8 @@ class OutboxStore(Protocol):
     async def uploads(self, tenant_id: str, limit: int) -> list[UploadRecord]:
         """Newest first."""
 
+    async def latest_upload(self, tenant_id: str, doc_id: str) -> UploadRecord | None: ...
+
 
 _SELECT: LiteralString = (
     "SELECT o.*, a.actor, o.next_attempt_at <= clock_timestamp() AS due"
@@ -265,6 +267,14 @@ class PostgresOutbox:
             (tenant_id, limit),
         )
         return [UploadRecord.model_validate(r) for r in rows]
+
+    async def latest_upload(self, tenant_id: str, doc_id: str) -> UploadRecord | None:
+        rows = await self._query(
+            "SELECT tenant_id, actor, doc_id, content_hash, revision, folder_id, created_at"
+            " FROM {uploads} WHERE tenant_id = %s AND doc_id = %s ORDER BY id DESC LIMIT 1",
+            (tenant_id, doc_id),
+        )
+        return UploadRecord.model_validate(rows[0]) if rows else None
 
     async def due(self) -> list[tuple[str, str]]:
         rows = await self._query(

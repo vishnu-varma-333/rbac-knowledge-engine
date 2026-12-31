@@ -210,8 +210,8 @@ async def test_denied_and_missing_documents_look_the_same(client: httpx.AsyncCli
     allowed = await client.get(f"/documents/{SECRET_DOC}", headers=auth())
     assert allowed.status_code == 200
     assert allowed.json()["sections"][0]["text"] == SECRET_TEXT
-    # No "superseded": it would reveal a successor the reader may not be allowed to see.
-    assert set(allowed.json()) == {"doc_id", "title", "sections"}
+    assert set(allowed.json()) == {"doc_id", "title", "sections", "superseded_by"}
+    assert allowed.json()["superseded_by"] is None
     seen = []
     for doc_id in (SECRET_DOC, "no-such-document", "NOT_AN_ID"):
         response = await client.get(f"/documents/{doc_id}", headers=auth("dev-maya"))
@@ -431,3 +431,18 @@ async def test_unknown_key_ids_cannot_cause_repeated_fetches(
     finally:
         server.shutdown()
         server.server_close()
+
+
+async def test_upload_status_is_for_admins_of_the_tenant_only(
+    world: FakeWorld, client: httpx.AsyncClient
+) -> None:
+    url = f"/documents/{DOCUMENT['doc_id']}/status"
+    assert (await client.get(url, headers=auth("admin-ada"))).status_code == 404
+    await client.post("/documents", json=DOCUMENT, headers=auth("admin-ada"))
+    found = await client.get(url, headers=auth("admin-ada"))
+    assert found.status_code == 200 and found.json()["state"] == "PENDING_INGEST"
+    assert "content" not in found.json()
+    looked_up = len(world.fail.calls)
+    assert (await client.get(url, headers=auth("dev-maya"))).status_code == 403
+    assert not [c for c in world.fail.calls[looked_up:] if c[0] == "registry_get"]
+    assert (await client.get(url)).status_code == 401

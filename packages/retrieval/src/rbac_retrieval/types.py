@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from enum import StrEnum
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rbac_authz import Principal
@@ -56,6 +56,18 @@ class RetrievalConfig(_Model):
         return self
 
 
+class SupersededNote(_Model):
+    """A document the caller may view has replaced another one they may view. Built only when
+    both are true at the time it is returned: a successor the caller may not view leaves no
+    trace."""
+
+    doc_id: str
+    """The old document."""
+    title: str = Field(repr=False)
+    status: Literal["SUPERSEDED"] = "SUPERSEDED"
+    replaced_by: str
+
+
 class RetrievedChunk(_Model):
     tenant_id: str
     doc_id: str
@@ -66,6 +78,9 @@ class RetrievedChunk(_Model):
     text: str = Field(repr=False)
     start_line: int
     end_line: int
+    start_byte: int | None = None
+    """UTF-8 offsets into the source. None only for points indexed before parser version 2."""
+    end_byte: int | None = None
     score: float
     """Reranker score when reranked, else the search score. Not comparable across modes.
 
@@ -74,7 +89,7 @@ class RetrievedChunk(_Model):
     later chunk can carry a higher score than an earlier one.
     """
     superseded: bool = False
-    """As the registry had it when the chunk was last checked."""
+    """For this caller: a successor they may view was served when the chunk was last checked."""
     index_key: str | None = None
     """The served version the text belongs to, for Retriever.unchanged()."""
 
@@ -84,7 +99,8 @@ class RetrievalStats(_Model):
     documents_checked: int
     documents_denied: int
     stale_dropped: int
-    """Points dropped on the registry's word: not the served version, gone, or superseded."""
+    """Points dropped on the registry's word: not the served version, gone, or superseded for
+    this caller."""
     refills: int
     starved: bool
     """Fewer than `candidates` authorized chunks although the search was not exhausted."""
@@ -113,3 +129,8 @@ class Retrieving(Protocol):
         self, principal: Principal, query: str, config: RetrievalConfig
     ) -> RetrievalResult:
         """Raises rbac_authz.AuthzUnavailable rather than returning unchecked content."""
+
+    async def replaced(
+        self, principal: Principal, doc_ids: Sequence[str]
+    ) -> tuple[SupersededNote, ...]:
+        """What these documents replaced, of what the caller may view. Raises as retrieve."""

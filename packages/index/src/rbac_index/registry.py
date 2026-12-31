@@ -211,6 +211,115 @@ class PostgresRegistry:
             )
             return {row[0]: Served(row[1], row[2]) for row in await cursor.fetchall()}
 
+    async def successors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        """{doc_id: the servable documents that supersede it, directly or indirectly}.
+
+        Newest first (furthest along the chain). The walk passes through documents that are
+        deleted or not servable. Says nothing about who may see any of them: whether a
+        document is superseded for a caller is the reader's decision, after a permission
+        check on these.
+        """
+        # UNION discards repeats, so this ends even on a graph with a cycle.
+        rows = await self._related(
+            "WITH RECURSIVE above(origin, doc_id) AS ("
+            " SELECT supersedes_doc_id, doc_id FROM {t}"
+            " WHERE tenant_id = %(tenant)s AND supersedes_doc_id = ANY(%(ids)s)"
+            " UNION SELECT a.origin, d.doc_id FROM {t} AS d"
+            " JOIN above AS a ON d.supersedes_doc_id = a.doc_id WHERE d.tenant_id = %(tenant)s)"
+            " SELECT a.origin, a.doc_id, d.supersedes_doc_id, d.served_key IS NOT NULL"
+            " FROM above AS a JOIN {t} AS d"
+            " ON d.tenant_id = %(tenant)s AND d.doc_id = a.doc_id",
+            tenant_id,
+            doc_ids,
+        )
+        found: dict[str, tuple[str, ...]] = {}
+        for origin, members in rows.items():
+            newer: dict[str, list[str]] = {}
+            for doc_id, (older, _) in members.items():
+                newer.setdefault(older, []).append(doc_id)
+            distance = {origin: 0}
+            frontier = [origin]
+            while frontier:
+                following = []
+                for current in frontier:
+                    for doc_id in newer.get(current, ()):
+                        if doc_id not in distance:
+                            distance[doc_id] = distance[current] + 1
+                            following.append(doc_id)
+                frontier = following
+            live = [d for d, (_, served) in members.items() if served and d != origin]
+            if live:
+                found[origin] = tuple(sorted(live, key=lambda d: (-distance.get(d, 0), d)))
+        return found
+
+    async def predecessors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        """{doc_id: the servable documents it supersedes, directly or indirectly}, nearest
+        first. The same caveats as successors()."""
+        rows = await self._related(
+            "WITH RECURSIVE below(origin, doc_id) AS ("
+            " SELECT doc_id, supersedes_doc_id FROM {t} WHERE tenant_id = %(tenant)s"
+            " AND doc_id = ANY(%(ids)s) AND supersedes_doc_id IS NOT NULL"
+            " UNION SELECT b.origin, d.supersedes_doc_id FROM below AS b JOIN {t} AS d"
+            " ON d.doc_id = b.doc_id WHERE d.tenant_id = %(tenant)s"
+            " AND d.supersedes_doc_id IS NOT NULL)"
+            " SELECT b.origin, b.doc_id, d.supersedes_doc_id, d.served_key IS NOT NULL"
+            " FROM below AS b JOIN {t} AS d"
+            " ON d.tenant_id = %(tenant)s AND d.doc_id = b.doc_id",
+            tenant_id,
+            doc_ids,
+        )
+        # What each origin itself supersedes: where its chain starts.
+        direct = await self._supersedes(tenant_id, list(rows))
+        found: dict[str, tuple[str, ...]] = {}
+        for origin, members in rows.items():
+            chain: list[str] = []
+            seen = {origin}
+            current = direct.get(origin)
+            while current is not None and current in members and current not in seen:
+                seen.add(current)
+                older, served = members[current]
+                if served:
+                    chain.append(current)
+                current = older
+            if chain:
+                found[origin] = tuple(chain)
+        return found
+
+    async def _related(
+        self, query: LiteralString, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, dict[str, tuple[str, bool]]]:
+        """{origin: {doc_id: (what it supersedes, whether it is servable)}}."""
+        ids = list(doc_ids)
+        if not ids:
+            return {}
+        await self._reads.open()
+        async with self._reads.connection() as conn:
+            cursor = await conn.execute(
+                sql.SQL(query).format(t=self._table), {"tenant": tenant_id, "ids": ids}
+            )
+            found: dict[str, dict[str, tuple[str, bool]]] = {}
+            for origin, doc_id, older, served in await cursor.fetchall():
+                found.setdefault(origin, {})[doc_id] = (older, served)
+            return found
+
+    async def _supersedes(self, tenant_id: str, doc_ids: list[str]) -> dict[str, str]:
+        if not doc_ids:
+            return {}
+        await self._reads.open()
+        async with self._reads.connection() as conn:
+            cursor = await conn.execute(
+                sql.SQL(
+                    "SELECT doc_id, supersedes_doc_id FROM {} WHERE tenant_id = %s"
+                    " AND doc_id = ANY(%s) AND supersedes_doc_id IS NOT NULL"
+                ).format(self._table),
+                (tenant_id, doc_ids),
+            )
+            return {row[0]: row[1] for row in await cursor.fetchall()}
+
     @asynccontextmanager
     async def document(self, tenant_id: str, doc_id: str) -> AsyncIterator["_PostgresSession"]:
         async with await self._connect() as conn:

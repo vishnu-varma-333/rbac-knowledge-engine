@@ -57,11 +57,19 @@ Defined, never deployed. Running it would cost roughly $300 a month (estimate). 
 
 ## Not done from the design
 
-No superseded note; conflicts are caught only if the model reports them; a restricted successor hides a public document from search; the trace shows no allow/deny decisions, on purpose; Qdrant runs on EC2 rather than Fargate; no command onboards an empty tenant store; promptfoo has never been run; Langfuse is not wired in; CI runs neither the UI tests nor the CDK checks.
+Conflicting sources are caught only if the model reports them; the trace shows no allow/deny decisions, on purpose; Qdrant runs on EC2 rather than Fargate; no command onboards an empty tenant store; AWS was never deployed; Langfuse tracing has not been tried against a real server; CI does not run promptfoo; the sensitivity rule is checked at upload and publication, not on later grants.
+
+## Superseded documents, audit and tracing
+
+- A newer document replaces an older one only for readers who may see the newer one; they get a note saying so.
+- `GET /documents/{doc_id}/status` tells tenant admins whether an upload is waiting, indexed or failed.
+- `/audit` shows tenant admins denied requests (best effort) and the result of the last leak-test run.
+- Tracing to Langfuse is optional and off by default: ids, scores and timings, never text.
+- `npm ci --prefix evals/promptfoo-cli && npm run --prefix evals/promptfoo-cli gate:dev` checks a recorded answer report without calling a model.
 
 ## Security tests
 
-`make test-integration` includes access probes through the API and MCP server, live revocation and prompt injection with an obedient fake model (slow: the whole run took about 14 minutes on a laptop). Not met from the design, and kept as expected failures: no note on superseded documents; conflicting sources are caught only if the model reports them; a restricted successor hides a public document from search.
+`make test-integration` includes access probes through the API and MCP server, live revocation and prompt injection with an obedient fake model (slow: the whole run took about 17 minutes on a laptop). Not met from the design, and kept as an expected failure: conflicting sources are caught only if the model reports them.
 
 ```bash
 uv run python evals/ragas_sweep.py --out evals/out   # free retrieval metrics; judged metrics need --paid --max-usd

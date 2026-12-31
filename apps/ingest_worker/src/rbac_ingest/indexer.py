@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
-from rbac_domain import Chunk, DocumentSource, IngestState
+from rbac_domain import Chunk, DocumentSource, IngestState, PolicyViolation
 from rbac_index.embed import Embedder, Embedding
 from rbac_index.registry import DocumentRow, DocumentSession, Registry
 from rbac_index.store import ACTIVE, SUPERSEDED, VectorStore
@@ -208,11 +208,12 @@ class Indexer:
                 return result
             except Exception as error:
                 # Exception messages from libraries can echo document text.
-                detail = f": {error}" if isinstance(error, IngestRejected) else ""
+                ours = isinstance(error, IngestRejected | PolicyViolation)
+                detail = f": {error}" if ours else ""
                 message = f"{stage}: {type(error).__name__}{detail}"
                 log.warning("ingest failed %s/%s %s", doc.tenant_id, doc.doc_id, message)
                 await session.fail(message, doc.revision)
-                invalid = Rejection.INVALID if isinstance(error, IngestRejected) else None
+                invalid = Rejection.INVALID if ours else None
                 return self._failed(doc, message, invalid)
 
     async def delete(self, tenant_id: str, doc_id: str, revision: int = 0) -> None:
@@ -409,4 +410,7 @@ class Indexer:
             raise IngestRejected("duplicate chunk_id")
         if any(c.text != doc.content[c.start_char : c.end_char] for c in chunks):
             raise IngestRejected("chunk text does not match its source span")
+        encoded = doc.content.encode()
+        if any(c.text.encode() != encoded[c.start_byte : c.end_byte] for c in chunks):
+            raise IngestRejected("chunk text does not match its byte span")
         return without_bare_headings(chunks)

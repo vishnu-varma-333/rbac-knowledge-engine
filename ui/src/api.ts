@@ -15,16 +15,28 @@ export interface Citation {
   quote: string;
   start_line: number;
   end_line: number;
+  start_byte?: number | null;
+  end_byte?: number | null;
+}
+
+/** An older document that a newer one replaced. Sent only if the caller may read both. */
+export interface SupersededNote {
+  doc_id: string;
+  title: string;
+  status: "SUPERSEDED";
+  replaced_by: string;
 }
 
 export interface QueryResponse {
   request_id: string;
   outcome: string;
   claims: { text: string; citations: Citation[] }[];
+  notes?: SupersededNote[];
 }
 
 export interface DocumentView {
   doc_id: string;
+  superseded_by?: string | null;
   title: string;
   sections: {
     section_anchor: string;
@@ -33,6 +45,8 @@ export interface DocumentView {
     text: string;
     start_line: number;
     end_line: number;
+    start_byte?: number | null;
+    end_byte?: number | null;
   }[];
 }
 
@@ -46,6 +60,7 @@ export interface Trace {
     score: number | null;
   }[];
   timings_ms: Record<string, number>;
+  notes?: SupersededNote[];
 }
 
 export type AclOp = "GRANT" | "REVOKE";

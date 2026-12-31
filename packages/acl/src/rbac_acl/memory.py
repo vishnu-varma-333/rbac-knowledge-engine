@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from rbac_authz import TupleKey
+from rbac_authz.client import ListResult
 from rbac_domain import DocumentSource
 
 from rbac_acl.store import Change, Row
@@ -38,6 +39,14 @@ class MemoryFga:
 
     async def read(self, obj: str, relation: str | None = None) -> list[TupleKey]:
         return [t for t in self.tuples if t.object == obj and relation in (None, t.relation)]
+
+    async def list_objects(self, user: str, relation: str, object_type: str) -> ListResult:
+        found = tuple(
+            t.object
+            for t in self.tuples
+            if (t.user, t.relation) == (user, relation) and t.object.startswith(f"{object_type}:")
+        )
+        return ListResult(objects=found, possibly_truncated=False)
 
 
 @dataclass
@@ -104,6 +113,12 @@ class MemoryOutbox:
 
     async def uploads(self, tenant_id: str, limit: int) -> list[UploadRecord]:
         return [r for r in reversed(self.accepted) if r.tenant_id == tenant_id][:limit]
+
+    async def latest_upload(self, tenant_id: str, doc_id: str) -> UploadRecord | None:
+        found = (
+            r for r in reversed(self.accepted) if (r.tenant_id, r.doc_id) == (tenant_id, doc_id)
+        )
+        return next(found, None)
 
     async def latest(self) -> list[Row]:
         newest: dict[tuple[str, TupleKey], _Stored] = {}

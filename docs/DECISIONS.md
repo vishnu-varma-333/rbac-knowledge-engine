@@ -108,6 +108,8 @@ API and MCP tokens are not interchangeable. MCP keeps no session, so identity ca
 ## ADR-036: No `superseded` flag in document views
 It is set for a successor in any folder, so it revealed documents the reader may not see. Open: search still omits superseded documents whatever the reader can see, which allows the same inference more weakly.
 
+Replaced by ADR-051.
+
 ## ADR-037: A small default model, called with nothing stored
 `gpt-6-luna` (cheapest text model on OpenAI's page on 2026-12-30), strict JSON schema, `store=false`, no cache breakpoint, no tools, no retries, fixed base URL. Effort, output cap and timeout are unmeasured choices. Paid evaluation needs `--paid --max-usd` with worst-case reservation per call.
 
@@ -149,3 +151,21 @@ Default 404, so internal endpoints are unreachable however they are encoded. A t
 
 ## ADR-050: Two-step deploy
 Application services stay at zero until the OpenFGA store and model ids are supplied as context. There is no empty-store bootstrap yet.
+
+## ADR-051: Supersession is judged per caller
+A document counts as superseded only for a caller who may view a served successor. Then it is left out and the answer says what replaced it. For anyone else it behaves like any current document, so nothing reveals that a restricted successor exists. Trade-off: those readers can be answered from content that is out of date, and they are not told. Search now retrieves superseded points and drops them after the permission check, so they take candidate places. Response time can still hint that a successor exists.
+
+## ADR-052: A best-effort log of denials
+Tenant admins see, through `/audit`, which caller was refused which document id. Ids, caller, time and surface only. It is written after the decision, on a bounded queue, so it cannot change or delay an answer; under load or database failure entries are lost and logged. It is not a compliance-grade audit trail.
+
+## ADR-053: Restricted documents may not go where the whole tenant can read
+A `RESTRICTED_SECURITY` document is refused at upload and publication if every tenant member who is in some team could view its folder or direct grants. Limits: a later grant can still widen a folder; queued grants are not seen; the corpus command line does not run the rule; `TEAM_CONFIDENTIAL` is not covered; where the only populated team is the authorized one, restricted uploads are refused.
+
+## ADR-054: Tracing without an SDK, off by default
+Langfuse receives spans built from an explicit list of fields over its OpenTelemetry HTTP endpoint: ids, scores, counts, times and outcome codes. No text, titles or anchors, and nothing about denials. No auto-instrumentation can capture more. Sending is in the background with a deadline. Never tried against a real Langfuse server.
+
+## ADR-055: Byte positions next to line numbers
+Chunks and citations carry UTF-8 byte offsets of the exact slice of the source, checked at ingest, as the blueprint asked. Line numbers stay for people.
+
+## ADR-056: Upload status is derived, not written by the queue
+`GET /documents/{doc_id}/status` (tenant admins) compares the newest accepted upload with the registry row, instead of adding a status column that the API, queue and worker would all have to keep correct. Limits: a job that never reaches the indexer (refused by the queue, malformed, worker crashing, dropped as stale) stays `PENDING_INGEST`; `INGEST_FAILED` can turn into `INDEXED` on a retry; `SKIPPED_UNCHANGED` is not stored.

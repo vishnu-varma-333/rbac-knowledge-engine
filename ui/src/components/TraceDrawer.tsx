@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { trace, type Identity, type Result, type Trace } from "../api";
+import { SupersededNotes } from "./SupersededNotes";
 
 export function TraceDrawer({ identity, question }: { identity: Identity; question: string }) {
   const [result, setResult] = useState<Result<Trace>>();
@@ -55,6 +56,7 @@ export function TraceDrawer({ identity, question }: { identity: Identity; questi
             </tbody>
           </table>
           {result.data.hits.length === 0 && <p className="text-xs">No hits.</p>}
+          <SupersededNotes notes={result.data.notes} />
           <dl className="mt-2 flex flex-wrap gap-x-3 font-mono text-xs">
             {Object.entries(result.data.timings_ms).map(([stage, ms]) => (
               <div key={stage} className="flex gap-1">

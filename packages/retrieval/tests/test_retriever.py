@@ -64,14 +64,34 @@ class FakeAuthz(OpenFGA):
 class FakeRegistry:
     def __init__(self) -> None:
         self.served: dict[tuple[str, str], str] = {}
-        self.superseded: set[str] = set()
+        self.replaces: dict[str, str] = {}
+        """old -> the one document that replaced it."""
 
     async def servable(self, tenant_id: str, doc_ids: Iterable[str]) -> dict[str, Served]:
         return {
-            d: Served(self.served[tenant_id, d], d in self.superseded)
+            d: Served(self.served[tenant_id, d], d in self.replaces)
             for d in doc_ids
             if (tenant_id, d) in self.served
         }
+
+    async def successors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        return {d: found for d in doc_ids if (found := self._walk(d, self.replaces))}
+
+    async def predecessors(
+        self, tenant_id: str, doc_ids: Iterable[str]
+    ) -> dict[str, tuple[str, ...]]:
+        older = {new: old for old, new in self.replaces.items()}
+        return {d: found for d in doc_ids if (found := self._walk(d, older))}
+
+    @staticmethod
+    def _walk(doc_id: str, edges: dict[str, str]) -> tuple[str, ...]:
+        found: list[str] = []
+        while doc_id in edges:
+            doc_id = edges[doc_id]
+            found.append(doc_id)
+        return tuple(found)
 
 
 class SpyReranker:
@@ -135,6 +155,8 @@ class World:
                 end_char=1,
                 start_line=1,
                 end_line=1,
+                start_byte=0,
+                end_byte=1,
             )
             for n in range(parts)
         ]
@@ -143,7 +165,9 @@ class World:
         if serve:
             self.registry.served[tenant, doc_id] = key
         if status == SUPERSEDED:
-            self.registry.superseded.add(doc_id)
+            # By a document that is not in the index, so that only the old one is in play.
+            self.registry.replaces[doc_id] = "successor"
+            self.allow("successor")
 
     def allow(self, *doc_ids: str) -> None:
         self.authz.viewable.update(f"document:alpha/{d}" for d in doc_ids)
@@ -221,15 +245,15 @@ async def test_every_query_and_prefetch_is_scoped_to_the_tenant(
     await world.ask(strategy=strategy, mode=mode)
 
     tenant = models.FieldCondition(key="tenant_id", match=models.MatchValue(value="alpha"))
-    active = models.FieldCondition(key="status", match=models.MatchValue(value=ACTIVE))
     assert calls
     for call in calls:
         prefetch = call.get("prefetch") or []
         assert len(prefetch) == (2 if mode is Mode.HYBRID else 0)
         for query_filter in [call["query_filter"], *(p.filter for p in prefetch)]:
-            assert {tenant.model_dump_json(), active.model_dump_json()} <= {
-                c.model_dump_json() for c in query_filter.must
-            }
+            must = {c.model_dump_json() for c in query_filter.must}
+            assert tenant.model_dump_json() in must
+            # Superseded is decided per caller, so the search must not filter on it.
+            assert not any('"status"' in c for c in must)
         sparse = [call] if mode is Mode.SPARSE else []
         params = [c["search_params"] for c in sparse] + [p.params for p in prefetch[1:]]
         assert all(p.idf.corpus.must == [tenant] for p in params)
@@ -485,7 +509,8 @@ async def test_change_during_reranking(world: World, change: str) -> None:
         elif change == "edit":
             world.registry.served["alpha", "doc"] = "k2"
         else:
-            world.registry.superseded.add("doc")
+            world.registry.replaces["doc"] = "successor"
+            world.allow("successor")
 
     world.reranker.on_score = apply
     result = await world.ask()
@@ -498,7 +523,7 @@ async def test_the_registry_decides_what_is_superseded(world: World, rerank: boo
     await world.add("old")  # payload still says ACTIVE
     await world.add("new")
     world.allow("old", "new")
-    world.registry.superseded.add("old")
+    world.registry.replaces["old"] = "new"
 
     result = await world.ask(rerank=rerank)
     assert docs(result) == {"new"}
@@ -626,10 +651,12 @@ async def test_unchanged_notices_every_kind_of_change(world: World) -> None:
     chunks = (await world.ask(retriever=retriever)).chunks
     assert chunks and await retriever.unchanged(ALICE, chunks)
 
-    world.registry.superseded.add("open")
+    world.registry.replaces["open"] = "successor"
+    assert await retriever.unchanged(ALICE, chunks), "the successor is not viewable"
+    world.allow("successor")
     assert not await retriever.unchanged(ALICE, chunks)
     assert await retriever.unchanged(ALICE, chunks, include_superseded=True)
-    world.registry.superseded.clear()
+    world.registry.replaces.clear()
 
     world.registry.served["alpha", "open"] = "k2"
     assert not await retriever.unchanged(ALICE, chunks)
@@ -647,3 +674,72 @@ async def test_unchanged_notices_every_kind_of_change(world: World) -> None:
     world.authz.fail.add("check")
     with pytest.raises(AuthzUnavailable):
         await retriever.unchanged(ALICE, chunks)
+
+
+@pytest.mark.parametrize("strategy", list(Strategy))
+async def test_superseded_is_decided_per_caller(world: World, strategy: Strategy) -> None:
+    await world.add("old")
+    await world.add("new")
+    world.allow("old")
+    world.registry.replaces["old"] = "new"
+    retriever = world.retriever()
+
+    # The successor is not viewable: the old document is like any other current one.
+    hidden = await world.ask(retriever=retriever, strategy=strategy)
+    assert [(c.doc_id, c.superseded) for c in hidden.chunks] == [("old", False)]
+    assert hidden.stats.stale_dropped == 0
+    assert await retriever.replaced(ALICE, ["old"]) == ()
+
+    world.allow("new")
+    seen = await world.ask(retriever=retriever, strategy=strategy)
+    assert docs(seen) == {"new"}
+    (note,) = await retriever.replaced(ALICE, ["new"])
+    assert (note.doc_id, note.replaced_by, note.title) == ("old", "new", "old")
+
+
+async def test_a_chain_passes_through_a_document_the_caller_may_not_view(world: World) -> None:
+    for doc_id in ("first", "second", "third"):
+        await world.add(doc_id)
+    world.allow("first", "third")
+    world.registry.replaces.update(first="second", second="third")
+    retriever = world.retriever()
+
+    assert docs(await world.ask(retriever=retriever)) == {"third"}
+    (note,) = await retriever.replaced(ALICE, ["third"])
+    assert (note.doc_id, note.replaced_by) == ("first", "third")
+
+
+async def test_a_note_needs_both_documents_to_be_viewable(world: World) -> None:
+    await world.add("old")
+    await world.add("new")
+    world.registry.replaces["old"] = "new"
+    for allowed in ("old", "new"):
+        world.authz.viewable.clear()
+        world.allow(allowed)
+        assert await world.retriever().replaced(ALICE, ["new"]) == ()
+    world.authz.fail.add("check")
+    with pytest.raises(AuthzUnavailable):
+        await world.retriever().replaced(ALICE, ["new"])
+
+
+async def test_refused_documents_are_reported_and_nothing_else(world: World) -> None:
+    await world.add("open")
+    await world.add("secret")
+    await world.add("old")
+    await world.add("new")  # a successor the caller may not view is not a drop
+    world.allow("open", "old")
+    world.registry.replaces["old"] = "new"
+    world.authz.viewable.discard("document:alpha/new")
+    reported: list[tuple[Principal, tuple[str, ...]]] = []
+    retriever = world.retriever(
+        on_denied=lambda who, ids: reported.append((who, tuple(ids))),
+    )
+    result = await world.ask(retriever=retriever, strategy=Strategy.BATCH_CHECK)
+    assert docs(result) == {"open", "old"}
+    # "new" matched the search too, so it was a candidate and was refused as one.
+    assert reported == [(ALICE, ("new", "secret"))]
+    reported.clear()
+    assert await retriever.unchanged(ALICE, result.chunks) and reported == []
+    world.authz.viewable.discard("document:alpha/open")
+    assert not await retriever.unchanged(ALICE, result.chunks)
+    assert reported == [(ALICE, ("open",))]

@@ -224,6 +224,9 @@ async def test_faithfulness_is_judged_on_what_the_answer_model_was_sent() -> Non
         async def unchanged(self, *_: Any, **__: Any) -> bool:
             return True
 
+        async def replaced(self, *_: Any) -> tuple[()]:
+            return ()
+
     client = Client()
     verdict = '{"statement": "%s", "reason": "r", "verdict": %d}'
     verdicts = ", ".join([verdict % ("a", 1), verdict % ("b", 0)])

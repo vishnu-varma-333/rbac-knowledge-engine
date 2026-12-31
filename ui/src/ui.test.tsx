@@ -76,6 +76,33 @@ describe("query panel", () => {
     expect(container.textContent).toContain("[click](https://evil.test)");
   });
 
+  it("shows the superseded note on the answer and on the replaced document", async () => {
+    const note = {
+      doc_id: "runbook-old",
+      title: "<b>Old runbook</b>",
+      status: "SUPERSEDED",
+      replaced_by: "runbook-x",
+    };
+    serve((path) => {
+      if (path === "/query") return [200, { ...answered, notes: [note] }];
+      if (path === "/documents/runbook-x") {
+        const section = { ...citation, heading_path: ["Fix"], text: QUOTE };
+        const view = { doc_id: "runbook-x", title: "Runbook", sections: [section] };
+        return [200, { ...view, superseded_by: "runbook-newer" }];
+      }
+      return [200, { entries: [], truncated: false }];
+    });
+    const { container } = render(<App />);
+    ask();
+    const shown = await screen.findByRole("list", { name: "Superseded documents" });
+    expect(shown.textContent).toBe(
+      "SUPERSEDED: runbook-old (<b>Old runbook</b>) was replaced by runbook-x.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "[runbook-x#fix]" }));
+    await waitFor(() => expect(container.textContent).toContain("replaced by runbook-newer."));
+    expect(container.querySelectorAll("b")).toHaveLength(0);
+  });
+
   it("shows 503 AUTHZ_UNAVAILABLE", async () => {
     serve(() => [503, { error: { code: "AUTHZ_UNAVAILABLE", message: "Nothing is returned." } }]);
     render(<App />);

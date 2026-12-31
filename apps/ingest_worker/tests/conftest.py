@@ -430,6 +430,8 @@ class CountingParser:
                     end_char=start + len(part),
                     start_line=line,
                     end_line=line + part.count("\n"),
+                    start_byte=len(doc.content[:start].encode()),
+                    end_byte=len(doc.content[: start + len(part)].encode()),
                 )
             )
         return tuple(chunks)

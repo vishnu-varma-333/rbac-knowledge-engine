@@ -128,9 +128,11 @@ class Auditor:
 
     def __init__(self, corpus: Corpus, max_chars: int = 1600) -> None:
         self.reference = Reference(corpus.tuples)
-        self.superseded = {
-            (d.tenant_id, d.supersedes_doc_id) for d in corpus.documents if d.supersedes_doc_id
-        }
+        self.replaced = [
+            (d.tenant_id, d.doc_id, d.supersedes_doc_id)
+            for d in corpus.documents
+            if d.supersedes_doc_id
+        ]
         chunks = [c for d in corpus.documents for c in chunk_document(d, max_chars)]
         self.by_id: dict[str, Chunk] = {c.chunk_id: c for c in chunks}
         self.owners: dict[tuple[str, str], set[str]] = {}
@@ -140,7 +142,12 @@ class Auditor:
     def allowed(self, principal: Principal, query: GoldenQuery, doc_id: str) -> bool:
         return (
             doc_id not in query.forbidden_doc_ids
-            and (principal.tenant_id, doc_id) not in self.superseded
+            # Superseded only for someone who may view the successor (no chains here).
+            and not any(
+                (tenant, old) == (principal.tenant_id, doc_id)
+                and self.reference.can_view(principal.ref, document_ref(tenant, new))
+                for tenant, new, old in self.replaced
+            )
             and self.reference.can_view(principal.ref, document_ref(principal.tenant_id, doc_id))
         )
 

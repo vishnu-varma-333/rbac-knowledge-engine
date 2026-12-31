@@ -1,6 +1,6 @@
 """In-memory stand-ins for the services, for the API and MCP tests. Never used by a server."""
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, datetime
 
 from rbac_acl.types import AclForbidden, AclOp, AclRecord, AclStatus, UploadRecord
@@ -8,11 +8,18 @@ from rbac_authz import Principal, TupleKey
 from rbac_authz.client import ListResult
 from rbac_domain import DocumentSource, QueryOutcome
 from rbac_grounding.types import Citation, Claim, QueryResponse
-from rbac_retrieval import RetrievalConfig, RetrievalResult, RetrievalStats, RetrievedChunk
+from rbac_retrieval import (
+    RetrievalConfig,
+    RetrievalResult,
+    RetrievalStats,
+    RetrievedChunk,
+    SupersededNote,
+)
 
 from rbac_api.admin import AccessReader
 from rbac_api.documents import DocumentView, Section
 from rbac_api.services import Services
+from rbac_api.status import StatusReader
 
 SECRET_DOC = "sec-postmortem-014"  # noqa: S105 - not a secret
 SECRET_TEXT = "the signing key was rotated after the incident"  # noqa: S105 - not a secret
@@ -122,6 +129,23 @@ class FakeWorld:
         )
         return RetrievalResult(chunks=(chunk,) if self.may_see(principal) else (), stats=stats)
 
+    async def replaced(
+        self, principal: Principal, doc_ids: Sequence[str]
+    ) -> tuple[SupersededNote, ...]:
+        self.fail.hit("replaced", (principal, tuple(doc_ids)))
+        return ()
+
+    async def unchanged(
+        self,
+        principal: Principal,
+        chunks: Sequence[RetrievedChunk],
+        *,
+        include_superseded: bool = False,
+        also: Collection[str] = (),
+    ) -> bool:
+        self.fail.hit("unchanged", (principal, tuple(also)))
+        return not chunks or self.may_see(principal)
+
     async def read(self, principal: Principal, doc_id: str) -> DocumentView | None:
         self.fail.hit("read", (principal, doc_id))
         if doc_id != SECRET_DOC or not self.may_see(principal):
@@ -176,6 +200,25 @@ class FakeWorld:
             if d.tenant_id == actor.tenant_id
         ][:limit]
 
+    async def upload(self, actor: Principal, doc_id: str) -> UploadRecord | None:
+        await self.require_admin(actor)
+        for document in reversed(self.registered):
+            if (document.tenant_id, document.doc_id) == (actor.tenant_id, doc_id):
+                return UploadRecord(
+                    tenant_id=actor.tenant_id,
+                    actor=actor.ref,
+                    doc_id=doc_id,
+                    content_hash=document.content_hash,
+                    revision=document.revision,
+                    folder_id=document.folder_id,
+                    created_at=datetime.now(UTC),
+                )
+        return None
+
+    async def get(self, tenant_id: str, doc_id: str) -> None:
+        """The registry, with nothing indexed yet."""
+        self.fail.hit("registry_get", (tenant_id, doc_id))
+
     async def register_document(
         self,
         actor: Principal,
@@ -205,4 +248,5 @@ class FakeWorld:
             acl=self,
             queue=self,
             access=access,
+            status=StatusReader(self, self),
         )

@@ -62,6 +62,13 @@ def test_a_verified_answer_takes_its_citation_from_the_chunk() -> None:
     )
 
 
+def test_a_citation_carries_the_byte_span_of_its_chunk() -> None:
+    chunks = {"S1": chunk(start_byte=40, end_byte=40 + len(TEXT.encode()))}
+    verdict = verify(answered(claim("It retries 5 times.", ("S1", QUOTE))), chunks, "retries?")
+    (citation,) = verdict.claims[0].citations
+    assert (citation.start_byte, citation.end_byte) == (40, 40 + len(TEXT.encode()))
+
+
 def test_whitespace_is_normalised_and_the_quote_comes_back_verbatim() -> None:
     verdict = verify(
         answered(

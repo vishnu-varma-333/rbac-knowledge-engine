@@ -1,6 +1,7 @@
 """The release gate: OpenFGA must never allow what the reference checker denies."""
 
 import copy
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -28,7 +29,9 @@ def expected(world: World) -> dict[tuple[str, str], bool]:
     return {(u, d): reference.can_view(u, d) for u in world.users for d in world.documents}
 
 
-async def test_openfga_agrees_with_the_reference_on_every_pair(http: httpx.AsyncClient) -> None:
+async def test_openfga_agrees_with_the_reference_on_every_pair(
+    http: httpx.AsyncClient, record_property: Callable[[str, object], None]
+) -> None:
     fga = await OpenFGA.create(http, "leak-gate")
     total = allowed = cross_tenant = 0
     for seed in SEEDS:
@@ -36,6 +39,8 @@ async def test_openfga_agrees_with_the_reference_on_every_pair(http: httpx.Async
         got, want = await decisions(fga, world), expected(world)
         leaks = [pair for pair in got if got[pair] and not want[pair]]
         missing = [pair for pair in got if want[pair] and not got[pair]]
+        record_property("probes", total + len(got))
+        record_property("leaks", len(leaks))
         assert not leaks, f"seed {seed} leaked {leaks[:3]}"
         assert not missing, f"seed {seed} wrongly denied {missing[:3]}"
         total += len(got)

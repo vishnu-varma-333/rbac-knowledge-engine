@@ -17,7 +17,8 @@ from rbac_acl import AclInvalid, AclService, PostgresOutbox
 from rbac_acl.memory import MemoryFga, MemoryOutbox
 from rbac_acl.store import TABLES
 from rbac_authz import OpenFGA, Principal, TupleKey
-from rbac_domain import DocumentSource, IngestState
+from rbac_authz.client import ListResult
+from rbac_domain import DocumentSource, IngestState, Tier
 from rbac_index import DEFAULT_DSN
 from rbac_ingest import Rejection
 
@@ -51,6 +52,10 @@ class CheckedFga:
 
     async def read(self, obj: str, relation: str | None = None) -> list[TupleKey]:
         result: list[TupleKey] = await self.inner.read(obj, relation)
+        return result
+
+    async def list_objects(self, user: str, relation: str, object_type: str) -> ListResult:
+        result: ListResult = await self.inner.list_objects(user, relation, object_type)
         return result
 
 
@@ -291,3 +296,28 @@ async def test_delete_retracts_access(pipeline: Pipeline) -> None:
     result = await pipeline.upload(pipeline.version("clean"))
     assert result.outcome is IngestState.INDEXED
     assert await pipeline.folders() == {"handbook"}
+
+
+async def test_a_restricted_document_for_a_company_folder_is_never_served(
+    pipeline: Pipeline,
+) -> None:
+    everyone = "team:alpha/all"
+    await pipeline.fga.inner.write(
+        [
+            TupleKey(user="tenant:alpha", relation="parent_tenant", object=everyone),
+            TupleKey(user=ADA.ref, relation="member", object="tenant:alpha"),
+            TupleKey(user=ADA.ref, relation="member", object=everyone),
+            TupleKey(user=f"{everyone}#member", relation="viewer", object="folder:alpha/handbook"),
+        ]
+    )
+    bad = pipeline.version("clean").model_copy(update={"tier": Tier.RESTRICTED_SECURITY})
+    with pytest.raises(AclInvalid):
+        await pipeline.acl.register_document(ADA, bad)
+
+    # A queued message that got past the upload check is stopped by the worker.
+    result = await pipeline.indexer.ingest(bad)
+    assert result.outcome is IngestState.INGEST_FAILED
+    assert result.rejected is Rejection.INVALID
+    assert result.error and "restricted document" in result.error
+    assert not await pipeline.world.anchors()
+    assert not await pipeline.folders()

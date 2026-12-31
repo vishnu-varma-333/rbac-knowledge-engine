@@ -25,6 +25,8 @@ PAYLOAD_KEYS = {
     "start_line",
     "end_line",
     "start_char",
+    "start_byte",
+    "end_byte",
     "end_char",
 }
 
@@ -41,6 +43,8 @@ async def test_indexes_with_only_structural_payload(world: Any) -> None:
         assert set(point.payload) == PAYLOAD_KEYS
         payload = point.payload
         assert payload["text"] == doc.content[payload["start_char"] : payload["end_char"]]
+        span = doc.content.encode()[payload["start_byte"] : payload["end_byte"]]
+        assert span == payload["text"].encode()
         assert payload["content_hash"] == doc.content_hash
         assert set(point.vector) == {"dense", "sparse"}
     # Headings are embedded with the text; the stored text stays the exact source slice.
@@ -530,6 +534,8 @@ def test_a_bare_heading_is_not_indexed_when_its_sections_carry_it() -> None:
             end_char=len(text),
             start_line=1,
             end_line=1,
+            start_byte=0,
+            end_byte=len(text),
         )
 
     title, section = chunk("# Title", "Title"), chunk("## Why\nbecause", "Title", "Why")
@@ -608,6 +614,8 @@ def test_dropping_bare_headings_is_linear() -> None:
             end_char=3,
             start_line=1,
             end_line=1,
+            start_byte=0,
+            end_byte=3,
         )
         for n in range(64_000)
     ]

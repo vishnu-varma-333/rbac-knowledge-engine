@@ -47,6 +47,10 @@ def test_the_provider_returns_the_recorded_row(tmp_path: Path) -> None:
     found = provider.call_api("q1", options, {"vars": {"query_id": "q1"}})
     assert json.loads(found["output"]) == row()
     assert "error" in provider.call_api("q2", options, {"vars": {"query_id": "q2"}})
+    failed = row(query_id="q3", outcome=None, error="authorization deadline exceeded")
+    (tmp_path / "answers-test.json").write_text(json.dumps({"queries": [failed]}))
+    options["config"] |= {"report": "answers-{split}.json", "split": "test"}
+    assert "failed" in provider.call_api("q3", options, {"vars": {"query_id": "q3"}})["error"]
     options["config"]["report"] = "missing.json"
     assert "error" in provider.call_api("q1", options, {"vars": {"query_id": "q1"}})
 

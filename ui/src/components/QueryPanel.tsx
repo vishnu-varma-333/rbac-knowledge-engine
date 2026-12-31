@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { query, type Citation, type Identity, type QueryResponse, type Result } from "../api";
 import { Badge } from "./Badge";
+import { SupersededNotes } from "./SupersededNotes";
 import { DocumentViewer } from "./DocumentViewer";
 import { TraceDrawer } from "./TraceDrawer";
 
@@ -108,6 +109,7 @@ export function QueryPanel({ identity, question, onQuestion, permissionsChanged 
                   </li>
                 ))}
               </ul>
+              <SupersededNotes notes={result.data.notes} />
             </>
           ) : (
             <>

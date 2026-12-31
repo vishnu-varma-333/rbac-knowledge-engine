@@ -12,6 +12,7 @@ from rbac_retrieval.types import (
     RetrievedChunk,
     Retrieving,
     Strategy,
+    SupersededNote,
 )
 
 __all__ = [
@@ -27,4 +28,5 @@ __all__ = [
     "Retrieving",
     "Servable",
     "Strategy",
+    "SupersededNote",
 ]

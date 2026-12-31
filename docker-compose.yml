@@ -47,4 +47,129 @@ services:
     command: redis-server --appendonly yes
     volumes: [redis:/data]
     ports: ["127.0.0.1:16379:6379"]
-volumes: {pgdata: {}, qdrant: {}, redis: {}}
+  # Optional self-hosted Langfuse: `docker compose --profile langfuse up -d`. Every secret comes
+  # from your environment; nothing has a default. Never run against these images yet.
+  langfuse-secrets:
+    profiles: [langfuse]
+    image: redis:7-alpine
+    environment:
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET-}
+      SALT: ${LANGFUSE_SALT-}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY-}
+      POSTGRES: ${LANGFUSE_POSTGRES_PASSWORD-}
+      CLICKHOUSE: ${LANGFUSE_CLICKHOUSE_PASSWORD-}
+      REDIS: ${LANGFUSE_REDIS_PASSWORD-}
+      MINIO: ${LANGFUSE_MINIO_PASSWORD-}
+    command:
+      - sh
+      - -c
+      - |
+        for name in NEXTAUTH_SECRET SALT ENCRYPTION_KEY POSTGRES CLICKHOUSE REDIS MINIO; do
+          eval "value=\$$$$name"
+          [ -n "$$value" ] || { echo "set the LANGFUSE_* secret for $$name"; exit 1; }
+        done
+  langfuse-postgres:
+    profiles: [langfuse]
+    image: postgres:17
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD-}
+      POSTGRES_DB: langfuse
+      TZ: UTC
+      PGTZ: UTC
+    volumes: [langfuse-postgres:/var/lib/postgresql/data]
+    depends_on: {langfuse-secrets: {condition: service_completed_successfully}}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "langfuse", "-d", "langfuse"]
+      interval: 3s
+      retries: 30
+  langfuse-clickhouse:
+    profiles: [langfuse]
+    image: clickhouse/clickhouse-server:26.3.87.14
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD-}
+    volumes: [langfuse-clickhouse:/var/lib/clickhouse]
+    depends_on: {langfuse-secrets: {condition: service_completed_successfully}}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8123/ping"]
+      interval: 5s
+      retries: 30
+  langfuse-redis:
+    profiles: [langfuse]
+    image: redis:7-alpine
+    environment:
+      REDIS_AUTH: ${LANGFUSE_REDIS_PASSWORD-}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_AUTH\" --maxmemory-policy noeviction"]
+    depends_on: {langfuse-secrets: {condition: service_completed_successfully}}
+  langfuse-minio:
+    profiles: [langfuse]
+    # Untagged upstream too: pin a digest after the first successful run.
+    image: cgr.dev/chainguard/minio
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && exec minio server --address ":9000" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_PASSWORD-}
+    volumes: [langfuse-minio:/data]
+    depends_on: {langfuse-secrets: {condition: service_completed_successfully}}
+  langfuse-worker:
+    profiles: [langfuse]
+    image: langfuse/langfuse-worker:${LANGFUSE_IMAGE_TAG:-4}
+    environment: &langfuse_env
+      NEXTAUTH_URL: http://localhost:13000
+      DATABASE_URL: postgresql://langfuse:${LANGFUSE_POSTGRES_PASSWORD-}@langfuse-postgres:5432/langfuse
+      SALT: ${LANGFUSE_SALT-}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY-}
+      TELEMETRY_ENABLED: "false"
+      CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD-}
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      REDIS_HOST: langfuse-redis
+      REDIS_PORT: "6379"
+      REDIS_AUTH: ${LANGFUSE_REDIS_PASSWORD-}
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD-}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD-}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+    depends_on: &langfuse_deps
+      langfuse-postgres: {condition: service_healthy}
+      langfuse-clickhouse: {condition: service_healthy}
+      langfuse-redis: {condition: service_started}
+      langfuse-minio: {condition: service_started}
+  langfuse-web:
+    profiles: [langfuse]
+    image: langfuse/langfuse:${LANGFUSE_IMAGE_TAG:-4}
+    environment:
+      <<: *langfuse_env
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET-}
+      # Optional: creates the project and its keys on first start, for RBAC_LANGFUSE_*.
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID-}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID-}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${RBAC_LANGFUSE_PUBLIC_KEY-}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${RBAC_LANGFUSE_SECRET_KEY-}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL-}
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME-}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD-}
+    ports: ["127.0.0.1:13000:3000"]
+    depends_on: *langfuse_deps
+volumes:
+  pgdata: {}
+  qdrant: {}
+  redis: {}
+  langfuse-postgres: {}
+  langfuse-clickhouse: {}
+  langfuse-minio: {}

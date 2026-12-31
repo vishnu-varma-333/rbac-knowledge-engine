@@ -1,0 +1,15 @@
+{
+  "name": "rbac-knowledge-promptfoo",
+  "private": true,
+  "description": "promptfoo, pinned, to gate recorded answer reports. No model calls.",
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26"
+  },
+  "devDependencies": {
+    "promptfoo": "0.128.0"
+  },
+  "scripts": {
+    "gate:dev": "EVAL_SPLIT=dev DOTENV_PATH=/dev/null PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARING=1 PROMPTFOO_DISABLE_REMOTE_GENERATION=true PROMPTFOO_PYTHON=../../.venv/bin/python promptfoo eval -c ../promptfooconfig.yaml --no-cache --no-write --no-table",
+    "gate:test": "EVAL_SPLIT=test DOTENV_PATH=/dev/null PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARING=1 PROMPTFOO_DISABLE_REMOTE_GENERATION=true PROMPTFOO_PYTHON=../../.venv/bin/python promptfoo eval -c ../promptfooconfig.yaml --no-cache --no-write --no-table"
+  }
+}

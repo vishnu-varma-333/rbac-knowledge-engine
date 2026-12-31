@@ -5,6 +5,7 @@ from typing import Protocol
 from pydantic import BaseModel, ConfigDict
 from rbac_authz import Principal
 from rbac_domain import QueryOutcome
+from rbac_retrieval import SupersededNote
 
 
 class _Model(BaseModel):
@@ -20,6 +21,9 @@ class Citation(_Model):
     """Verbatim from the cited chunk."""
     start_line: int
     end_line: int
+    start_byte: int | None = None
+    """UTF-8 offsets into the source. None only for points indexed before parser version 2."""
+    end_byte: int | None = None
 
 
 class Claim(_Model):
@@ -35,6 +39,8 @@ class QueryResponse(_Model):
     outcome: QueryOutcome
     claims: tuple[Claim, ...] = ()
     """Empty unless ANSWERED, or ABSTAINED_CONFLICTING_SOURCES showing both sides."""
+    notes: tuple[SupersededNote, ...] = ()
+    """Older documents that the cited ones replaced, of those the caller may view."""
 
 
 class Answering(Protocol):

@@ -28,7 +28,7 @@ export function DocumentViewer({ identity, citation }: { identity: Identity; cit
       </p>
     );
   }
-  const { sections, title, doc_id } = result.data;
+  const { sections, title, doc_id, superseded_by } = result.data;
   // The cited chunk; after a re-index its id may be gone, so then the anchor.
   const cited =
     sections.find((s) => s.chunk_id === citation.chunk_id) ??
@@ -39,6 +39,11 @@ export function DocumentViewer({ identity, citation }: { identity: Identity; cit
       <h2 className="border-b border-slate-200 p-2 text-sm font-semibold">
         {title} <span className="font-mono text-xs text-slate-500">{doc_id}</span>
       </h2>
+      {superseded_by && (
+        <p className="border-b border-slate-200 bg-amber-50 p-2 text-xs text-amber-800">
+          SUPERSEDED: replaced by <span className="font-mono">{superseded_by}</span>.
+        </p>
+      )}
       <div className="max-h-96 overflow-auto">
         {sections.map((section) => (
           <div

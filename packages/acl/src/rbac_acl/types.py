@@ -7,7 +7,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 from rbac_authz import Principal, TupleKey
-from rbac_domain import DocumentSource
+from rbac_domain import DocumentSource, PolicyViolation
 
 
 class AclOp(StrEnum):
@@ -27,6 +27,10 @@ class AclForbidden(Exception):
 
 class AclInvalid(Exception):
     """The change is not a tuple the model and tenant allow."""
+
+
+class TierViolation(AclInvalid, PolicyViolation):
+    """A restricted document would be visible to the whole tenant."""
 
 
 class AclRecord(BaseModel):
@@ -71,6 +75,9 @@ class AclManaging(Protocol):
 
     async def uploads(self, actor: Principal, limit: int = 100) -> Sequence[UploadRecord]:
         """This tenant's accepted uploads, newest first. Tenant admins only."""
+
+    async def upload(self, actor: Principal, doc_id: str) -> UploadRecord | None:
+        """The newest accepted upload of one of this tenant's documents. Tenant admins only."""
 
     async def require_admin(self, actor: Principal) -> None:
         """Raises AclForbidden."""

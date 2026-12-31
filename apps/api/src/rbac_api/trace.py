@@ -6,7 +6,7 @@ candidates cost extra search rounds), which is why this is behind a development 
 """
 
 from pydantic import BaseModel
-from rbac_retrieval import RetrievalResult
+from rbac_retrieval import RetrievalResult, SupersededNote
 
 
 class TraceHit(BaseModel):
@@ -23,11 +23,16 @@ class Trace(BaseModel):
     reranked: bool
     hits: tuple[TraceHit, ...]
     timings_ms: dict[str, float]
+    notes: tuple[SupersededNote, ...] = ()
+    """What the hit documents replaced, of those the caller may view."""
 
 
-def trace_of(result: RetrievalResult, reranked: bool) -> Trace:
+def trace_of(
+    result: RetrievalResult, reranked: bool, notes: tuple[SupersededNote, ...] = ()
+) -> Trace:
     return Trace(
         reranked=reranked,
+        notes=notes,
         hits=tuple(
             TraceHit(
                 rank=rank,

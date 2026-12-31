@@ -60,6 +60,10 @@ def _tuples() -> list[TupleKey]:
     triples += [
         (tenant, "parent_tenant", f"team:{TENANT}/security"),
         (f"user:{TENANT}/sasha", "member", f"team:{TENANT}/security"),
+        # A second team, or the security folder would be one the whole tenant can view and the
+        # tier rule would refuse the postmortem.
+        (tenant, "parent_tenant", f"team:{TENANT}/eng"),
+        (f"user:{TENANT}/devon", "member", f"team:{TENANT}/eng"),
         (tenant, "parent_tenant", f"folder:{TENANT}/security"),
         (f"team:{TENANT}/security#member", "viewer", f"folder:{TENANT}/security"),
         (tenant, "parent_tenant", f"folder:{TENANT}/handbook"),
@@ -146,6 +150,7 @@ async def world() -> AsyncIterator[World]:
                     "documents",
                     "migrations",
                     *(f"acl_{name_}" for name_ in ACL_TABLES.values()),
+                    "acl_denials",
                 ):
                     await conn.execute(
                         sql.SQL("DROP TABLE IF EXISTS {} CASCADE").format(
@@ -370,7 +375,7 @@ async def test_a_revocation_during_a_document_read_hides_it(
         await acl.drain_once()
         view = await world.http.get("/documents/postmortem-1", headers=world.auth("devon"))
         assert view.status_code == 200 and MARKER in view.text
-        assert set(view.json()) == {"doc_id", "title", "sections"}
+        assert set(view.json()) == {"doc_id", "title", "sections", "superseded_by"}
 
     await granted()
     with monkeypatch.context() as patch:
@@ -451,3 +456,31 @@ async def test_access_listing_follows_a_revocation_and_stays_in_its_tenant(world
     response = await world.http.get(listing, headers={"Authorization": f"Bearer {stranger}"})
     assert response.status_code == 403
     assert TENANT not in response.text
+
+
+async def test_upload_status_reports_indexed_and_failed(world: World) -> None:
+    url = "/documents/guide-1/status"
+    indexed = await world.http.get(url, headers=world.auth("ada"))
+    assert indexed.status_code == 200 and indexed.json()["state"] == "INDEXED"
+    assert (await world.http.get(url, headers=world.auth("sasha"))).status_code == 403
+    missing = await world.http.get("/documents/nothing/status", headers=world.auth("ada"))
+    assert missing.status_code == 404
+    body = {
+        "doc_id": "loop-1",
+        "title": "Replaces itself",
+        "folder_id": "handbook",
+        "tier": "PUBLIC_INTERNAL",
+        "content": "# Loop\n\nText.\n",
+        "supersedes_doc_id": "loop-1",
+    }
+    accepted = await world.http.post("/documents", json=body, headers=world.auth("ada"))
+    assert accepted.status_code == 202, accepted.text
+    async with asyncio.timeout(30):
+        while True:
+            found = (
+                await world.http.get("/documents/loop-1/status", headers=world.auth("ada"))
+            ).json()
+            if found["state"] != "PENDING_INGEST":
+                break
+            await asyncio.sleep(0.05)
+    assert found["state"] == "INGEST_FAILED" and "supersedes itself" in found["error"]

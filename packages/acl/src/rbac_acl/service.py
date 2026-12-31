@@ -32,11 +32,20 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 from rbac_authz import AuthzUnavailable, Principal, TupleKey, document_ref
-from rbac_domain import DocumentSource
+from rbac_authz.client import ListResult
+from rbac_domain import DocumentSource, Tier
 
+from rbac_acl.policy import visible_to_whole_tenant
 from rbac_acl.store import Change, ObjectSession, OutboxStore, Row
 from rbac_acl.tuples import narrows, validate
-from rbac_acl.types import AclForbidden, AclInvalid, AclOp, AclRecord, UploadRecord
+from rbac_acl.types import (
+    AclForbidden,
+    AclInvalid,
+    AclOp,
+    AclRecord,
+    TierViolation,
+    UploadRecord,
+)
 
 log = logging.getLogger("rbac_acl")
 
@@ -64,6 +73,9 @@ class AclFga(Protocol):
     async def check_many(self, user: str, relation: str, objects: Sequence[str]) -> set[str]: ...
 
     async def read(self, obj: str, relation: str | None = None) -> list[TupleKey]: ...
+
+    async def list_objects(self, user: str, relation: str, object_type: str) -> ListResult:
+        """Used only for the sensitivity tier rule."""
 
 
 class Drift(BaseModel):
@@ -178,6 +190,9 @@ class AclService:
             stored = await session.revision(document.doc_id)
             if stored is not None and document.revision < stored:
                 raise AclInvalid("a newer revision of this document is already being served")
+            # Before anything changes: a refused upload leaves the document as it was.
+            if await self._too_wide(document):
+                raise TierViolation("restricted document in a folder the whole tenant can view")
             await self._place(
                 session, ref, actor.ref, keep=_folder_tuple(document), upload=document
             )
@@ -185,9 +200,13 @@ class AclService:
 
     async def withdraw(self, document: DocumentSource) -> None:
         """For the ingest worker only, under the index's document lock, before this version
-        replaces the served one: remove every folder that is not this version's."""
+        replaces the served one: remove every folder that is not this version's.
+
+        Raises TierViolation, changing nothing, if the version may not go into its folder."""
         ref = document_ref(document.tenant_id, document.doc_id)
         async with self._locked(document.tenant_id, ref) as session:
+            if await self._too_wide(document):
+                raise TierViolation("restricted document in a folder the whole tenant can view")
             await self._place(
                 session,
                 ref,
@@ -204,13 +223,13 @@ class AclService:
         parent_tenant = TupleKey(user=f"tenant:{tenant}", relation="parent_tenant", object=ref)
         folder = _folder_tuple(document)
         async with self._locked(tenant, ref) as session:
-            await self._place(
-                session,
-                ref,
-                await self._worker_actor(session, document),
-                keep=folder,
-                add=(parent_tenant, folder),
-            )
+            actor = await self._worker_actor(session, document)
+            # Permissions may have changed since withdraw. The new content is already
+            # committed, so it is left without a folder or a direct grant.
+            if await self._too_wide(document):
+                await self._place(session, ref, actor, relations=("parent_folder", "direct_viewer"))
+                raise TierViolation("restricted document in a folder the whole tenant can view")
+            await self._place(session, ref, actor, keep=folder, add=(parent_tenant, folder))
 
     async def retract(self, tenant_id: str, doc_id: str) -> None:
         """For the deletion of a document: remove its folder and direct grants."""
@@ -224,6 +243,20 @@ class AclService:
         """This tenant's accepted uploads, newest first. Tenant admins only."""
         await self.require_admin(actor)
         return await self._store.uploads(actor.tenant_id, max(0, min(limit, MAX_HISTORY)))
+
+    async def upload(self, actor: Principal, doc_id: str) -> UploadRecord | None:
+        """The newest accepted upload of this document in the tenant. Tenant admins only."""
+        await self.require_admin(actor)
+        return await self._store.latest_upload(actor.tenant_id, doc_id)
+
+    async def _too_wide(self, document: DocumentSource) -> bool:
+        """The tier rule, see rbac_acl.policy. TEAM_CONFIDENTIAL is not restricted by it."""
+        if document.tier is not Tier.RESTRICTED_SECURITY:
+            return False
+        wide = await visible_to_whole_tenant(self._fga, document)
+        if wide:
+            log.warning("tier rule refused %s/%s", document.tenant_id, document.doc_id)
+        return wide
 
     async def _worker_actor(self, session: ObjectSession, document: DocumentSource) -> str:
         found = await session.uploader(document.doc_id, document.content_hash)
