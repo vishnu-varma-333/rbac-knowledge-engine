@@ -110,3 +110,21 @@ It is set for a successor in any folder, so it revealed documents the reader may
 
 ## ADR-037: A small default model, called with nothing stored
 `gpt-6-luna` (cheapest text model on OpenAI's page on 2026-12-30), strict JSON schema, `store=false`, no cache breakpoint, no tools, no retries, fixed base URL. Effort, output cap and timeout are unmeasured choices. Paid evaluation needs `--paid --max-usd` with worst-case reservation per call.
+
+## ADR-038: The judge is a different model from the answerer
+Default `gpt-6.1-terra`; a model grading its own answers is a weak check. `gpt-6-luna` is the cheap option. Neither is validated against human labels.
+
+## ADR-039: Our own Ragas LLM class
+`llm_factory` uses `instructor`, whose retries make calls the spending cap cannot see. Ours reserves the worst case before each call, never retries, and pins the standard service tier. Cost: it must follow Ragas API changes; the ID metrics already use a deprecated API with no replacement in 1.0.
+
+## ADR-040: promptfoo gates a recorded report
+The provider calls no model, so promptfoo cannot bypass the cap with concurrency or caching. A pass describes that run only.
+
+## ADR-041: Ragas as a development dependency only
+`ragas>=0.4.4,<0.5` brought 58 packages (LangChain and LangGraph among them) and moved `jiter` from 0.21.0 to 0.18.0. No runtime package imports it. Analytics are switched off.
+
+## ADR-042: Unmet expectations stay as strict expected failures
+No superseded note, conflicts only if the model reports them, and a hidden successor removes a public document from search (ADR-036). Not fixed yet: each changes what users are told, or needs another model check.
+
+## ADR-043: Judge one query at a time by default
+`--workers` can judge several queries at once under the same spending cap, but on the development laptop 4 workers beside a second eval pushed permission checks past their deadline and invalidated the run. The default is 1; raise it only on a machine with headroom and check `judge_errors`.

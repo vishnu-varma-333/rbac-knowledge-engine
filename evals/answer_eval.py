@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -34,7 +35,7 @@ from typing import Any
 
 import httpx
 from psycopg import AsyncConnection, sql
-from rbac_authz import OpenFGA, Principal, document_ref
+from rbac_authz import AuthzUnavailable, OpenFGA, Principal, document_ref
 from rbac_corpus import Corpus, build
 from rbac_domain import Chunk, GoldenQuery, Split
 from rbac_grounding import (
@@ -55,7 +56,7 @@ from rbac_grounding.matching import normalise
 from rbac_grounding.openai_model import MAX_OUTPUT_TOKENS, draft_schema
 from rbac_grounding.pricing import PRICES, Price
 from rbac_parsing import chunk_document
-from rbac_retrieval import RetrievalConfig, Retriever
+from rbac_retrieval import RetrievalConfig, RetrievalError, Retriever
 from reference import Reference
 
 MAX_CONSECUTIVE_FAILURES = 5
@@ -199,8 +200,10 @@ async def evaluate(
             response = await service.answer(principal, query.text)
         except BudgetExceeded as exceeded:
             stopped = str(exceeded)
-        except AnswerUnavailable as unavailable:
+        except (AnswerUnavailable, AuthzUnavailable, RetrievalError) as unavailable:
             error = str(unavailable)
+        except Exception as crash:  # keep the rows already paid for
+            stopped = f"crashed on {query.query_id}: {type(crash).__name__}"
         leaks: list[str] = (
             auditor.prompt_leaks(principal, query, recorder.prompt)
             if recorder.prompt and not stopped
@@ -287,7 +290,9 @@ class Environment:
 
 
 @asynccontextmanager
-async def environment(embedder_name: str, reranker_name: str) -> AsyncIterator[Environment]:
+async def environment(
+    embedder_name: str, reranker_name: str, providers: Sequence[str] | None = None
+) -> AsyncIterator[Environment]:
     """The sample corpus in the real services, under a temporary name."""
     from qdrant_client import AsyncQdrantClient
     from rbac_index import (
@@ -307,7 +312,7 @@ async def environment(embedder_name: str, reranker_name: str) -> AsyncIterator[E
     token = os.environ.get("KB_OPENFGA_TOKEN", "local-dev-key")
     corpus = build()
     embedder = FastEmbedEmbedder() if embedder_name == "fastembed" else FakeEmbedder()
-    reranker = CrossEncoderReranker() if reranker_name == "bge" else None
+    reranker = CrossEncoderReranker(providers=providers) if reranker_name == "bge" else None
     qdrant = AsyncQdrantClient(url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT), timeout=30)
     registry = PostgresRegistry(dsn, prefix=name)
     try:
@@ -361,7 +366,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be at least 1")
     if args.model == "openai":
-        if not args.paid or args.max_usd is None or not args.max_usd > 0:
+        if not args.paid or args.max_usd is None or not 0 < args.max_usd < math.inf:
             parser.error("--model openai costs money: pass --paid and a positive --max-usd")
     elif args.paid or args.max_usd is not None:
         parser.error("--paid and --max-usd only apply to --model openai")

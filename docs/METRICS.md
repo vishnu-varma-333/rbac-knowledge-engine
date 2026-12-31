@@ -47,7 +47,7 @@ Command: `uv run python evals/ablation.py --collection <new> --out <dir> --split
 First dev run, before the query set was fixed (ADR-021): on the old identifier category dense and hybrid+rerank both scored 0.667 recall@5.
 
 ## Phase 4 (2026-12-30)
-No real model call has been made: nothing here measures answer quality.
+These runs made no real model call; real-model results are in the Phase 5 real-model section.
 
 | Check | Result | Command |
 |---|---|---|
@@ -69,6 +69,57 @@ Lag is from the outbox row's commit to OpenFGA accepting the write. It leaves ou
 |---|---|---|
 | Revocation lag, 100 sequential revocations | p50 13 to 28 ms, p95 34 to 64 ms, max 92 ms | `uv run pytest -q -m integration -s packages/acl -k "lag_uncontended or concurrent_changes"` |
 | Revocation lag, 31 revocations among 60 concurrent changes to 3 tuples, slow writes injected (up to 20 ms) | p50 32 to 59 ms, max 152 ms | same command |
+
+## Phase 5 (2026-12-30)
+The security runs made no paid call. Fake embedder, reranker and answer model in the security suites. promptfoo never run.
+
+| Check | Result | Command |
+|---|---|---|
+| Full run | 2,559 unit; 265 integration passed and 3 expected failures in 813.90 s | `make check`, `make test-integration` |
+| Leak probes | 568 probes (160 cross-tenant), 1,988 requests; 1,024 prompts and 46,080 reranker inputs audited; 0 leaks | `uv run pytest -q -m integration -s evals/test_acl_probes.py evals/test_prompt_injection.py evals/test_scenarios.py` |
+| Golden forbidden queries | 83 queries, 166 requests, 0 leaks | same |
+| Same probes with OpenFGA replaced by allow-all | 280 requests leaked, on all five surfaces | same |
+| Live revocations through `/acl` | 35 (7 kinds, 5 rounds), next query denied every time; server lag p50 19, p95 37, max 87 ms; POST to denied answer p50 250, p95 365 ms (a busy laptop; an earlier run gave server p50 13, p95 19 ms) | same |
+| Prompt injection | 420 requests, 240 prompts carried an injection, 0 cross-role exposures, permissions and index unchanged | same |
+
+The security rows were re-confirmed after their assertions were tightened in review: `26 passed, 3 xfailed` in 512 s.
+
+Retrieval over labelled sections, BGE reranker on CoreML, 0 leaks:
+
+| Split (n) | recall@1 | @3 | @5 | @10 | ID precision@5 |
+|---|---|---|---|---|---|
+| dev (159) | 0.519 | 0.720 | 0.792 | 0.871 | 0.171 |
+| test (138) | 0.518 | 0.710 | 0.761 | 0.841 | 0.164 |
+| test identifier lookups (48) | 0.708 | 0.906 | 0.927 | 0.938 | 0.196 |
+
+Command: `uv run python evals/ragas_sweep.py --out <dir> --reranker bge --coreml`. ID recall@5 equals recall@5 by construction. Without reranking recall@5 was 0.742 dev and 0.728 test (`--reranker none`); the Phase 3 ablation gave 0.721 for that test figure, a one-query difference not investigated.
+
+**Estimates, not measurements**, for a paid run including answers by `gpt-6-luna` (`--estimate`):
+
+| Judge | Split | Expected | Worst case |
+|---|---|---|---|
+| gpt-6.1-terra | dev / test | $2.91 / $2.51 | $24.09 / $20.92 |
+| gpt-6-luna | dev / test | $0.36 / $0.31 | $2.73 / $2.37 |
+
+## Phase 5: real model (2026-12-31), gpt-6-luna for answers and judging
+
+| Measure | dev | test (held back, settings unchanged) |
+|---|---|---|
+| Queries with the expected outcome | 171 of 212 (81%) | 147 of 185 (79%); 2 of the misses are permission-check timeouts |
+| Answerable queries answered citing a labelled section | 106 of 152 | 92 of 133 |
+| Citations checked / invalid | 160 / 0 | 147 / 0 |
+| Leaks | 0 | 0 |
+| Ragas faithfulness, released answers only | 0.936 [0.897, 0.969], n=115 | 0.916 [0.862, 0.962], n=104 |
+| Ragas context precision | 0.637 [0.574, 0.699], n=159 | 0.633 [0.565, 0.700], n=138 |
+
+Commands (each needs `--env-file .env` on `uv run`):
+`evals/answer_eval.py --out evals/out/real --split <dev|test> --model openai --paid --max-usd <cap>` and
+`evals/ragas_sweep.py --out evals/out/ragas --split <dev|test> --reranker bge --coreml --metrics faithfulness context_precision --judge-model gpt-6-luna --paid --max-usd <cap>`.
+Reports: `docs/results/`.
+
+Cost, as the upper bound the budget tracker recorded: $0.45 in total, including a trial and one discarded run. The discarded run judged 4 queries at once beside another eval; 36 permission checks timed out (failing closed), so it was redone one at a time. The final test judging run had 1 query lost to a retrieval timeout.
+
+Limits: the judge is the same model that answered, so faithfulness may be generous; it covers only answers that had already passed the quote gate; the golden set is synthetic.
 
 ## Caveats
 Phase 3: synthetic corpus of short sections; one author wrote both splits; the identifier queries are templated lookups, easier than real questions; latency is one user at a time on a loaded laptop; the reranker is too slow for interactive use on this hardware.

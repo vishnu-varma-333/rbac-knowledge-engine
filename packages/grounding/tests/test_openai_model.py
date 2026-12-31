@@ -79,6 +79,7 @@ async def test_request_and_reply(caplog: pytest.LogCaptureFixture) -> None:
     assert body["model"] == "gpt-6-luna"
     assert (body["instructions"], body["input"]) == (PROMPT.system, PROMPT.user)
     assert body["store"] is False
+    assert body["service_tier"] == "default"
     assert body["prompt_cache_options"] == {"mode": "explicit"}
     assert body["max_output_tokens"] == 2000
     assert body["reasoning"] == {"effort": "low"}

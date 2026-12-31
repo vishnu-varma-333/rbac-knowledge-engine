@@ -33,17 +33,11 @@ ASSUMED_OUTPUT_TOKENS = 500
 _BLOCK_OVERHEAD_CHARS = 200
 
 
-try:
-    import tiktoken  # type: ignore[import-not-found, unused-ignore]
-except ImportError:
-    tiktoken = None
-
-COUNTING = "tiktoken o200k_base" if tiktoken else "characters / 4 (tiktoken is not installed)"
+COUNTING = "characters / 4"
 
 
 def tokens(text: str) -> int:
-    if tiktoken:
-        return len(tiktoken.get_encoding("o200k_base").encode(text))
+    """Not tiktoken: its first use downloads the encoding, which this script should not do."""
     return (len(text) + 3) // 4
 
 

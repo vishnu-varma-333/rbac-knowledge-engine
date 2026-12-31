@@ -79,6 +79,8 @@ class OpenAIAnswerModel:
             "max_output_tokens": self.max_output_tokens,
             "reasoning": {"effort": self._effort},
             "store": False,
+            # pricing.py holds standard-tier prices; "auto" would follow the project setting.
+            "service_tier": "default",
             # Without a breakpoint, explicit mode writes no cache: no surcharge, no copy kept.
             "prompt_cache_options": {"mode": "explicit"},
         }
