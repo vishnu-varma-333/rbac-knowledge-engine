@@ -1,4 +1,4 @@
-.PHONY: seed api mcp ingest-worker acl-worker ingest up down check test test-integration model model-check
+.PHONY: ui seed api mcp ingest-worker acl-worker ingest up down check test test-integration model model-check
 
 up:
 	docker compose up -d --wait
@@ -43,3 +43,23 @@ ingest-worker:
 	uv run python -m rbac_ingest worker
 acl-worker:
 	uv run python -m rbac_acl.worker
+
+# The demo UI with its API and permission worker; see ui/DEMO.md.
+ui:
+	./scripts/ui.sh
+
+# AWS definition (infra/cdk). Never deploys. Credentials are hidden from the CDK on purpose.
+CDK_ENV = env -u AWS_PROFILE -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+	CDK_DISABLE_CLI_TELEMETRY=1 AWS_EC2_METADATA_DISABLED=true AWS_CONFIG_FILE=/dev/null \
+	AWS_SHARED_CREDENTIALS_FILE=/dev/null
+
+infra/cdk/node_modules: infra/cdk/package.json
+	npm ci --prefix infra/cdk --no-fund --no-audit
+	touch $@
+
+cdk-synth: infra/cdk/node_modules
+	cd infra/cdk && $(CDK_ENV) npx cdk synth --quiet
+
+cdk-check: cdk-synth
+	MYPYPATH=infra/cdk uv run --group cdk mypy infra/cdk/app.py infra/cdk/kb_stack.py infra/cdk/tests
+	uv run --group cdk pytest -q infra/cdk/tests

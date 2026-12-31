@@ -128,3 +128,24 @@ No superseded note, conflicts only if the model reports them, and a hidden succe
 
 ## ADR-043: Judge one query at a time by default
 `--workers` can judge several queries at once under the same spending cap, but on the development laptop 4 workers beside a second eval pushed permission checks past their deadline and invalidated the run. The default is 1; raise it only on a machine with headroom and check `judge_errors`.
+
+## ADR-044: The trace carries no deny information
+Own authorized hits and stage times only: no denied ids, titles or counts, and scores only from the reranker. Deviates from the brief's "allow/deny decisions". Timing stays a weak side channel, so it needs `RBAC_DEV_TRACE` on loopback.
+
+## ADR-045: Dev identities through a guarded loopback proxy
+The UI uses the existing `X-Test-Principal` flag, unchanged. Because the Vite proxy makes requests look local, it binds loopback and refuses foreign peers, hosts and origins. No login is built; a production build has no identity.
+
+## ADR-046: SQS standard queue, PostgreSQL ledger, number at acceptance
+FIFO would order by send time, after the S3 upload. Each upload is numbered under the document lock with its folder change, and the highest (revision, number) wins, in both queues.
+
+## ADR-047: Every body goes to S3
+One code path instead of a size threshold, and the queue holds no document text. Bodies expire at 30 days, longer than both retentions together.
+
+## ADR-048: Qdrant on an EC2 host, not Fargate
+Qdrant requires block storage and rules out network filesystems. Cost: a single point of failure.
+
+## ADR-049: The ALB forwards only listed paths
+Default 404, so internal endpoints are unreachable however they are encoded. A test fails when a route is missing from the list.
+
+## ADR-050: Two-step deploy
+Application services stay at zero until the OpenFGA store and model ids are supplied as context. There is no empty-store bootstrap yet.

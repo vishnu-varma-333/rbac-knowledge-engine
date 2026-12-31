@@ -9,14 +9,15 @@ from qdrant_client import AsyncQdrantClient
 from rbac_acl import AclService, PostgresOutbox, RevocationGuard
 from rbac_authz import OpenFGA
 from rbac_grounding import DEFAULT_SCORE_FLOOR, AnswerModel, AnswerService, OpenAIAnswerModel
-from rbac_grounding.fake import FakeModel
+from rbac_grounding.fake import FakeModel, readable
 from rbac_index import Embedder, FastEmbedEmbedder, PostgresRegistry
 from rbac_index.queue import IngestQueue
-from rbac_ingest import RedisIngestQueue
+from rbac_ingest import PostgresLedger, RedisIngestQueue, SqsIngestQueue
 from rbac_retrieval import Reranker, RetrievalConfig, Retriever
 from redis.asyncio import Redis
 
 from rbac_api import logs
+from rbac_api.admin import AccessReader
 from rbac_api.config import Settings
 from rbac_api.documents import IndexedDocumentReader
 from rbac_api.services import Services
@@ -53,15 +54,24 @@ async def build_services(
     if answer_model is None:
         if settings.answer_model == "fake":
             logs.event("fake_answer_model", logging.WARNING)
-            answer_model = FakeModel()
+            answer_model = FakeModel(readable)
         else:
             answer_model = OpenAIAnswerModel()
 
     # Connects on first use.
     redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=5)
+    sqs: SqsIngestQueue | None = None
     if queue is None:
-        queue = RedisIngestQueue(redis, settings.ingest_stream)
-    qdrant = AsyncQdrantClient(url=settings.qdrant_url, timeout=10)
+        if settings.queue_backend == "sqs":
+            queue = sqs = _sqs_queue(settings)
+        else:
+            queue = RedisIngestQueue(redis, settings.ingest_stream)
+    qdrant_key = settings.qdrant_api_key
+    qdrant = AsyncQdrantClient(
+        url=settings.qdrant_url,
+        api_key=qdrant_key.get_secret_value() if qdrant_key else None,
+        timeout=10,
+    )
     # The table name follows the collection, as in ingestion.
     registry = PostgresRegistry(settings.dsn, prefix=settings.collection)
     outbox: PostgresOutbox | None = None
@@ -77,6 +87,8 @@ async def build_services(
             reads = RevocationGuard(outbox, http, store_id, model_id)
             await registry.setup()
             await acl.setup()
+            if sqs is not None:
+                await sqs.setup()  # after the registry, which creates the database
             retriever = Retriever(qdrant, settings.collection, embedder, registry, reads, reranker)
             config = RetrievalConfig(rerank=reranker is not None)
             answering = AnswerService(
@@ -107,12 +119,13 @@ async def build_services(
                 documents=IndexedDocumentReader(qdrant, settings.collection, registry, reads),
                 acl=acl,
                 queue=queue,
+                access=AccessReader(authz, acl),
                 search_config=config,
                 probes={
                     "openfga": openfga,
                     "qdrant": qdrant_ready,
                     "postgres": postgres,
-                    "redis": redis_ready,
+                    **({"sqs": sqs.ready} if sqs is not None else {"redis": redis_ready}),
                 },
             )
     finally:
@@ -123,3 +136,20 @@ async def build_services(
         await redis.aclose()
         if isinstance(answer_model, OpenAIAnswerModel):
             await answer_model.close()
+
+
+def _sqs_queue(settings: Settings) -> SqsIngestQueue:
+    import boto3
+    from rbac_ingest.sqs import client_config
+
+    queue_url, dead_url = settings.sqs_queue_url, settings.sqs_dead_letter_url
+    bucket = settings.s3_bucket
+    assert queue_url and dead_url and bucket  # noqa: S101 - Settings requires them
+    return SqsIngestQueue(
+        boto3.client("sqs", config=client_config()),
+        boto3.client("s3", config=client_config()),
+        PostgresLedger(settings.dsn, prefix=settings.collection),
+        queue_url=queue_url,
+        dead_letter_url=dead_url,
+        bucket=bucket,
+    )

@@ -1,8 +1,9 @@
 """`python -m rbac_ingest corpus` indexes the synthetic corpus into the local services;
-`python -m rbac_ingest worker` consumes the Redis ingestion stream.
+`python -m rbac_ingest worker` consumes the ingestion queue: the Redis stream, or SQS with
+KB_QUEUE_BACKEND=sqs (then KB_SQS_QUEUE_URL, KB_SQS_DLQ_URL and KB_S3_BUCKET are required).
 
 The worker reads the same environment as the API: KB_COLLECTION, KB_INGEST_STREAM,
-KB_ACL_PREFIX, KB_DSN, KB_REDIS_URL, QDRANT_URL and the KB_OPENFGA_* settings."""
+KB_ACL_PREFIX, KB_DSN, KB_REDIS_URL, QDRANT_URL, KB_QDRANT_API_KEY and the KB_OPENFGA_* settings."""
 
 import argparse
 import asyncio
@@ -23,7 +24,21 @@ from rbac_index.store import QdrantStore
 from redis.asyncio import Redis
 
 from rbac_ingest.indexer import Indexer, Publication
-from rbac_ingest.queue import DEFAULT_REDIS, DEFAULT_STREAM, IngestConsumer, RedisIngestQueue
+from rbac_ingest.queue import (
+    DEFAULT_REDIS,
+    DEFAULT_STREAM,
+    Broker,
+    IngestConsumer,
+    RedisIngestQueue,
+)
+
+
+def qdrant_client() -> AsyncQdrantClient:
+    return AsyncQdrantClient(
+        url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT),
+        api_key=os.environ.get("KB_QDRANT_API_KEY") or None,
+        timeout=30,
+    )
 
 
 async def ingest_corpus(collection: str, concurrency: int, max_chars: int, reconcile: bool) -> int:
@@ -31,7 +46,7 @@ async def ingest_corpus(collection: str, concurrency: int, max_chars: int, recon
     from rbac_parsing import PARSER_VERSION, chunk_document
 
     documents = build().documents
-    client = AsyncQdrantClient(url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT), timeout=30)
+    client = qdrant_client()
     try:
         indexer = Indexer(
             # The table name follows the collection, so fingerprints always describe it.
@@ -71,7 +86,7 @@ async def work(args: argparse.Namespace) -> int:
     # Permissions follow each version the worker publishes.
     from rbac_acl.worker import service_from_env
 
-    client = AsyncQdrantClient(url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT), timeout=30)
+    client = qdrant_client()
     redis = Redis.from_url(os.environ.get("KB_REDIS_URL", DEFAULT_REDIS), decode_responses=True)
     try:
         async with service_from_env(args.acl_prefix) as acl:
@@ -97,7 +112,11 @@ async def consume(
         publication=publication,
     )
     await indexer.setup()
-    queue = RedisIngestQueue(redis, args.stream)
+    queue: Broker
+    if os.environ.get("KB_QUEUE_BACKEND", "redis") == "sqs":
+        queue = sqs_queue(args)
+    else:
+        queue = RedisIngestQueue(redis, args.stream)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -116,6 +135,23 @@ async def consume(
     await asyncio.gather(*(consumer.run(stop) for consumer in consumers))
 
 
+def sqs_queue(args: argparse.Namespace) -> Broker:
+    import boto3
+
+    from rbac_ingest.ledger import PostgresLedger
+    from rbac_ingest.sqs import SqsIngestQueue, client_config
+
+    return SqsIngestQueue(
+        boto3.client("sqs", config=client_config()),
+        boto3.client("s3", config=client_config()),
+        PostgresLedger(os.environ.get("KB_DSN", DEFAULT_DSN), prefix=args.collection),
+        queue_url=os.environ["KB_SQS_QUEUE_URL"],
+        dead_letter_url=os.environ["KB_SQS_DLQ_URL"],
+        bucket=os.environ["KB_S3_BUCKET"],
+        visibility_s=args.retry_after,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="rbac_ingest")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -127,7 +163,7 @@ def main() -> int:
     corpus.add_argument(
         "--reconcile", action="store_true", help="afterwards, delete points that are not served"
     )
-    worker = commands.add_parser("worker", help="index documents from the Redis stream")
+    worker = commands.add_parser("worker", help="index documents from the queue")
     worker.add_argument("--collection", default=collection)
     worker.add_argument("--stream", default=os.environ.get("KB_INGEST_STREAM") or DEFAULT_STREAM)
     worker.add_argument("--acl-prefix", default=os.environ.get("KB_ACL_PREFIX") or "acl")
@@ -143,6 +179,12 @@ def main() -> int:
     if args.command == "worker":
         if args.max_attempts < 1 or args.retry_after <= 0:
             parser.error("--max-attempts and --retry-after must be positive")
+        backend = os.environ.get("KB_QUEUE_BACKEND", "redis")
+        if backend not in ("redis", "sqs"):
+            parser.error("KB_QUEUE_BACKEND must be redis or sqs")
+        needed = ("KB_SQS_QUEUE_URL", "KB_SQS_DLQ_URL", "KB_S3_BUCKET")
+        if backend == "sqs" and not all(os.environ.get(name) for name in needed):
+            parser.error(f"KB_QUEUE_BACKEND=sqs needs {', '.join(needed)}")
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
         logging.getLogger("httpx").setLevel(logging.WARNING)
         return asyncio.run(work(args))

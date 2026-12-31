@@ -30,6 +30,11 @@ dev = [
     "ragas>=0.4.4,<0.5",
     "ruff>=0.17.8",
 ]
+# Only for infra/cdk (`make cdk-check`); neither CI's app job nor the images install it.
+cdk = [
+    "aws-cdk-lib>=2.200,<3",
+    "constructs>=10",
+]
 
 [tool.ruff]
 line-length = 100
@@ -49,6 +54,10 @@ files = ["packages", "apps", "evals"]
 plugins = ["pydantic.mypy"]
 explicit_package_bases = true
 mypy_path = ["packages/authz/src", "packages/domain/src", "packages/parsing/src", "packages/corpus_gen/src", "apps/ingest_worker/src", "packages/index/src", "packages/retrieval/src", "packages/grounding/src", "packages/acl/src", "apps/api/src", "apps/mcp_server/src", "evals"]
+
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "apps", "evals"]

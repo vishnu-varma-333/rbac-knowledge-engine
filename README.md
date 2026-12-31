@@ -2,7 +2,7 @@
 
 A multi-tenant knowledge engine over engineering documents (RFCs, runbooks, post-mortems) where OpenFGA authorizes every document before a reranker or LLM can see it.
 
-**Status: Phase 5 of 6.** Built: the authorization model with tenant isolation, a fail-closed OpenFGA client, leak test gates, a synthetic two-tenant corpus, delta indexing, permission-checked hybrid retrieval with reranking, a grounding gate, an HTTP API, a read-only MCP server, permission changes through a transactional outbox, and queued ingestion, adversarial leak and prompt-injection suites, and a Ragas evaluation. Not built yet: UI, AWS. On a real model (`gpt-6-luna`), the held-back test split gave 147 of 185 expected outcomes, 0 invalid citations, 0 leaks and Ragas faithfulness 0.916 (judged by the same model, synthetic corpus; see `docs/METRICS.md`).
+**Status: all 6 phases built.** The authorization model with tenant isolation, a fail-closed OpenFGA client, leak test gates, a synthetic two-tenant corpus, delta indexing, permission-checked hybrid retrieval with reranking, a grounding gate, an HTTP API, a read-only MCP server, permission changes through a transactional outbox, queued ingestion (Redis Streams or SQS), adversarial leak and prompt-injection suites, a Ragas evaluation, a React demo UI and an AWS CDK stack. **The AWS stack has never been deployed**, and the demo video has not been recorded. On a real model (`gpt-6-luna`), the held-back test split gave 147 of 185 expected outcomes, 0 invalid citations, 0 leaks and Ragas faithfulness 0.916 (judged by the same model, synthetic corpus; see `docs/METRICS.md`).
 
 ```bash
 make up                 # OpenFGA, PostgreSQL, Qdrant, Redis
@@ -37,6 +37,27 @@ curl -s http://127.0.0.1:8000/query -H "Authorization: Bearer $TOKEN" \
 The first request loads the models. `RBAC_RERANK=false` skips the reranker. `scripts/fail_closed_demo.sh` stops OpenFGA and shows the API refusing.
 
 Known limits: the verifier checks where quotes come from, not that they support a claim; no authorization server (local tokens only); rate limits are per process; nothing alerts on a stuck revocation or redrives dead-lettered documents.
+
+## Demo UI
+
+```bash
+make up && make ingest
+make ui                 # http://127.0.0.1:5173, free fake answer model
+```
+
+Local development identities only: there is no sign-in. Script for a 2-minute revocation demo: [ui/DEMO.md](ui/DEMO.md).
+
+## AWS
+
+```bash
+make cdk-check          # synth and template tests, no AWS account needed
+```
+
+Defined, never deployed. Running it would cost roughly $300 a month (estimate). Details and gaps: [infra/cdk/README.md](infra/cdk/README.md).
+
+## Not done from the design
+
+No superseded note; conflicts are caught only if the model reports them; a restricted successor hides a public document from search; the trace shows no allow/deny decisions, on purpose; Qdrant runs on EC2 rather than Fargate; no command onboards an empty tenant store; promptfoo has never been run; Langfuse is not wired in; CI runs neither the UI tests nor the CDK checks.
 
 ## Security tests
 

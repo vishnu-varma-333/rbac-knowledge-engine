@@ -8,9 +8,10 @@
 - After max_attempts deliveries, or at once if retrying cannot help, it moves to the
   dead-letter stream. Deliveries are counted by Redis, so crashing the worker counts too.
 - Revisions cannot order unversioned (revision 0) documents, and a retry runs after newer
-  messages. So each submission gets a sequence number, and a message is dropped if a
-  later one for the same document has an equal or higher revision. The indexer asks
-  this under the document's lock.
+  messages. So each submission gets a sequence number when it is accepted, and the queue
+  remembers the highest (revision, number) accepted per document. Any lower message is
+  dropped; the indexer asks this under the document's lock. A submission that was numbered
+  and then failed to be sent still counts, so it has to be uploaded again.
 
 Messages carry the document. Nothing here logs more than ids and exception type names.
 """
@@ -35,11 +36,18 @@ DEFAULT_REDIS = "redis://127.0.0.1:16379"
 DEFAULT_STREAM = "kb:ingest"
 DEFAULT_GROUP = "indexers"
 
-# Numbering, remembering the latest and enqueueing happen as one step.
-_SUBMIT = """
-local n = redis.call('INCR', KEYS[2])
-redis.call('HSET', KEYS[3], ARGV[1], n .. ':' .. ARGV[2])
-redis.call('XADD', KEYS[1], '*', 'job', ARGV[3], 'seq', n, 'document', ARGV[4])
+# Numbering and remembering the latest happen as one step. Revisions are compared as digit
+# strings, since Lua numbers are not exact above 2^53.
+_RESERVE = """
+local n = redis.call('INCR', KEYS[1])
+local held = redis.call('HGET', KEYS[2], ARGV[1])
+if held then
+  local revision = string.match(held, ':(%d+)$')
+  if #revision > #ARGV[2] or (#revision == #ARGV[2] and revision > ARGV[2]) then
+    return n
+  end
+end
+redis.call('HSET', KEYS[2], ARGV[1], n .. ':' .. ARGV[2])
 return n
 """
 
@@ -88,18 +96,25 @@ class RedisIngestQueue:
         self._seq_key = f"{stream}:seq"
         self._latest_key = f"{stream}:latest"
 
-    async def submit(self, document: DocumentSource) -> str:
+    async def reserve(self, document: DocumentSource) -> int:
+        return int(
+            await self._redis.eval(
+                _RESERVE,
+                2,
+                self._seq_key,
+                self._latest_key,
+                f"{document.tenant_id}/{document.doc_id}",
+                document.revision,
+            )
+        )
+
+    async def submit(self, document: DocumentSource, number: int | None = None) -> str:
+        if number is None:
+            number = await self.reserve(document)
         job = uuid.uuid4().hex
-        await self._redis.eval(
-            _SUBMIT,
-            3,
+        await self._redis.xadd(
             self.stream,
-            self._seq_key,
-            self._latest_key,
-            f"{document.tenant_id}/{document.doc_id}",
-            document.revision,
-            job,
-            document.model_dump_json(),
+            {"job": job, "seq": str(number), "document": document.model_dump_json()},
         )
         return job
 
@@ -177,7 +192,7 @@ class RedisIngestQueue:
         if latest is None:
             return True
         latest_seq, _, revision = latest.partition(":")
-        return int(latest_seq) <= seq or int(revision) < document.revision
+        return (int(revision), int(latest_seq)) <= (document.revision, seq)
 
 
 class Ingests(Protocol):

@@ -1,0 +1,8 @@
+@import "tailwindcss";
+
+body {
+  @apply bg-slate-50 text-slate-900;
+}
+button {
+  @apply cursor-pointer disabled:cursor-default disabled:opacity-50;
+}

@@ -415,3 +415,39 @@ async def test_a_revocation_applies_before_it_is_acknowledged(world: World) -> N
     audit = await world.http.get("/audit", headers=world.auth("ada"))
     newest = audit.json()["records"][0]
     assert (newest["op"], newest["actor"]) == ("REVOKE", f"user:{TENANT}/ada")
+
+
+async def test_access_listing_follows_a_revocation_and_stays_in_its_tenant(world: World) -> None:
+    exclusion = {
+        "user": f"user:{TENANT}/sasha",
+        "relation": "restricted_exclude",
+        "object": f"document:{TENANT}/guide-1",
+    }
+
+    async def entry() -> dict[str, Any] | None:
+        response = await world.http.get("/admin/access", headers=world.auth("ada"))
+        assert response.status_code == 200, response.text
+        found = [e for e in response.json()["entries"] if e["tuple_key"] == exclusion]
+        return found[0] if found else None
+
+    assert await entry() is None
+    url = "/documents/guide-1"
+    assert (await world.http.get(url, headers=world.auth("sasha"))).status_code == 200
+    for op, present, status in (("GRANT", True, 404), ("REVOKE", False, 200)):
+        body = {"op": op, "tuple_key": exclusion}
+        response = await world.http.post("/acl", json=body, headers=world.auth("ada"))
+        assert response.status_code == 200, response.text
+        listed = await entry()
+        assert listed is not None
+        assert listed["present"] is present
+        assert listed["last_change"]["status"] == "SYNCED"
+        assert (await world.http.get(url, headers=world.auth("sasha"))).status_code == status
+    final = await entry()
+    assert final is not None and final["last_change"]["op"] == "REVOKE"
+
+    listing = "/admin/access"
+    assert (await world.http.get(listing, headers=world.auth("devon"))).status_code == 403
+    stranger = mint(world.settings, "globex", "ada", world.settings.jwt_audience)
+    response = await world.http.get(listing, headers={"Authorization": f"Bearer {stranger}"})
+    assert response.status_code == 403
+    assert TENANT not in response.text

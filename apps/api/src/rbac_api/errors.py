@@ -5,6 +5,7 @@ from qdrant_client.http.exceptions import ApiException, ResponseHandlingExceptio
 from rbac_acl.types import AclForbidden, AclInvalid
 from rbac_authz import AuthzUnavailable
 from rbac_grounding import AnswerUnavailable
+from rbac_index.queue import QueueUnavailable
 from rbac_retrieval import RetrievalError, RetrievalTimeout
 from redis.exceptions import RedisError
 
@@ -43,6 +44,7 @@ def code_for(error: BaseException) -> str:
                 AnswerUnavailable,
                 psycopg.OperationalError,
                 RedisError,
+                QueueUnavailable,
                 ApiException,
                 ResponseHandlingException,
             ),

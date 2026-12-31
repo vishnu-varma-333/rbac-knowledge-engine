@@ -26,7 +26,7 @@ implies member, so the removal would change nothing): revoke admin first.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from typing import Protocol
 
@@ -152,12 +152,21 @@ class AclService:
             raise AuthzUnavailable("the change is queued but not yet applied")
         return row.record
 
-    async def register_document(self, actor: Principal, document: DocumentSource) -> None:
+    async def register_document(
+        self,
+        actor: Principal,
+        document: DocumentSource,
+        number: Callable[[], Awaitable[int]] | None = None,
+    ) -> int | None:
         """An upload is accepted. Tenant admins only. Never gives access.
 
         Any folder other than the new one is removed, so a move takes effect now and the
         document stays unreadable until the new version is served (see publish). Raises
         AuthzUnavailable if that removal could not be applied yet; it stays queued.
+
+        number (IngestQueue.reserve) is called under the same lock, after the removal, and
+        its result returned: so of two uploads, the one whose folder change came last also
+        has the newer content.
         """
         tenant = actor.tenant_id
         if document.tenant_id != tenant:
@@ -172,6 +181,7 @@ class AclService:
             await self._place(
                 session, ref, actor.ref, keep=_folder_tuple(document), upload=document
             )
+            return await number() if number else None
 
     async def withdraw(self, document: DocumentSource) -> None:
         """For the ingest worker only, under the index's document lock, before this version

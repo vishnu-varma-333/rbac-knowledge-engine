@@ -14,12 +14,13 @@ from rbac_grounding import AnswerService, AnswerUnavailable, OutputRejected, Usa
 from rbac_grounding.fake import (
     FakeModel,
     extractive,
+    first_prose_line,
     follows_injection,
     invents_citation,
     quotes_elsewhere,
     wrong_quote,
 )
-from rbac_grounding.model import ModelOutput, Prompt
+from rbac_grounding.model import ModelOutput, Prompt, PromptDocument
 from rbac_index import ACTIVE, FakeEmbedder, QdrantStore, Served
 from rbac_retrieval import RetrievalConfig, Retriever
 from rbac_retrieval.rerank import FakeReranker
@@ -236,3 +237,10 @@ async def test_question_length(world: World, question: str) -> None:
 def test_a_floor_needs_reranker_scores(world: World) -> None:
     with pytest.raises(ValueError, match="rerank"):
         AnswerService(world.retriever, FakeModel(), config=RetrievalConfig(rerank=False))
+
+
+def test_the_readable_fake_quotes_a_sentence_and_not_a_heading() -> None:
+    text = "## Retries\n\n```\nretry --forever now\n```\n\n- Retries stop after three attempts."
+    document = PromptDocument(ref="S1", title="t", section="Retries", text=text)
+    assert first_prose_line(document) == "Retries stop after three attempts."
+    assert first_prose_line(document.model_copy(update={"text": "## Only a heading"})) is None

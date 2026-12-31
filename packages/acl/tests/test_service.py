@@ -327,6 +327,38 @@ async def upload(service: Any, actor: Principal, document: DocumentSource) -> No
     await service.publish(document)
 
 
+async def test_uploads_are_numbered_in_the_order_their_folders_changed(world: Any) -> None:
+    """The number is taken under the object's lock, so the two orders cannot differ."""
+    taken: list[str] = []
+    locked = asyncio.Event()
+
+    def number(folder: str, delay_s: float) -> Any:
+        async def take() -> int:
+            locked.set()
+            await asyncio.sleep(delay_s)
+            taken.append(folder)
+            return len(taken)
+
+        return take
+
+    first = asyncio.create_task(
+        world.service.register_document(world.admin, _doc("broad"), number("broad", 0.3))
+    )
+    await asyncio.wait_for(locked.wait(), 10)
+    second = await world.service.register_document(world.admin, _doc("narrow"), number("narrow", 0))
+    assert (await first, second) == (1, 2) and taken == ["broad", "narrow"]
+
+
+async def test_a_refused_upload_is_not_numbered(world: Any) -> None:
+    async def never() -> int:
+        raise AssertionError("numbered")
+
+    with pytest.raises(AclForbidden):
+        await world.service.register_document(
+            Principal(tenant_id="alpha", user_id="maya"), _doc(), never
+        )
+
+
 async def test_accepting_an_upload_never_gives_access(world: Any) -> None:
     await world.service.register_document(world.admin, _doc())
     assert not await world.has(PARENT) and not await world.has(_folder("a.b"))

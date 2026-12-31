@@ -121,6 +121,18 @@ Cost, as the upper bound the budget tracker recorded: $0.45 in total, including 
 
 Limits: the judge is the same model that answered, so faithfulness may be generous; it covers only answers that had already passed the quote gate; the golden set is synthetic.
 
+## Phase 6: UI and AWS definition (2026-12-31)
+
+| Measure | Result | Command |
+|---|---|---|
+| Unit tests | 2,617 passed | `make check` |
+| Integration tests (leak suites included) | 274 passed, 3 expected failures, 659 s on a laptop | `uv run pytest -q -m integration` |
+| CDK template tests (synth clean) | 17 passed | `make cdk-check` |
+| UI tests (build and typecheck clean) | 12 passed | `cd ui && npm run build && npm test` |
+| Revocation from the UI console | `revocation_lag_ms` 8 to 12, single runs | `make ui`, then Revoke |
+
+The AWS stack has never been deployed: no latency, throughput or cost has been measured on AWS. The monthly figure in `infra/cdk/README.md` (about $300) is an estimate from list prices.
+
 ## Caveats
 Phase 3: synthetic corpus of short sections; one author wrote both splits; the identifier queries are templated lookups, easier than real questions; latency is one user at a time on a loaded laptop; the reranker is too slow for interactive use on this hardware.
 The random organisations and the reference checker were written by the same author as the model, so they share its understanding of the rules. 25 sequential cycles on one node show correct behaviour, not freshness under load or caching.

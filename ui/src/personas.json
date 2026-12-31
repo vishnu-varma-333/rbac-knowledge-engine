@@ -1,0 +1,9 @@
+[
+  { "tenant": "meridian-eng", "user": "dev-maya", "label": "Member (core-payments)" },
+  { "tenant": "meridian-eng", "user": "sec-lead", "label": "Security lead" },
+  { "tenant": "meridian-eng", "user": "sec-analyst-omar", "label": "Security analyst" },
+  { "tenant": "meridian-eng", "user": "intern-excluded", "label": "Security intern (excluded from some docs)" },
+  { "tenant": "meridian-eng", "user": "admin-ada", "label": "Tenant admin (no team)", "admin": true },
+  { "tenant": "orbit-labs", "user": "orbit-eng", "label": "Orbit engineer" },
+  { "tenant": "orbit-labs", "user": "orbit-sec-lead", "label": "Orbit security lead" }
+]

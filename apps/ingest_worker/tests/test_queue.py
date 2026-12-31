@@ -1,4 +1,4 @@
-"""The consumer against an in-memory broker and against real Redis."""
+"""The consumer against an in-memory broker, the SQS adapter over fakes and real Redis."""
 
 import asyncio
 import logging
@@ -16,6 +16,7 @@ from rbac_ingest import (
     IngestResult,
     RedisIngestQueue,
     Rejection,
+    SqsIngestQueue,
 )
 from redis.asyncio import Redis
 
@@ -32,11 +33,18 @@ class MemoryBroker:
         self.latest: dict[tuple[str, str], tuple[int, int]] = {}
         self.seq = 0
 
-    async def submit(self, document: DocumentSource) -> str:
+    async def reserve(self, document: DocumentSource) -> int:
         self.seq += 1
-        self.latest[(document.tenant_id, document.doc_id)] = (self.seq, document.revision)
-        fields = {"job": uuid.uuid4().hex, "seq": str(self.seq)}
-        self.entries[str(self.seq)] = fields | {"document": document.model_dump_json()}
+        key = (document.tenant_id, document.doc_id)
+        if key not in self.latest or document.revision >= self.latest[key][1]:
+            self.latest[key] = (self.seq, document.revision)
+        return self.seq
+
+    async def submit(self, document: DocumentSource, number: int | None = None) -> str:
+        if number is None:
+            number = await self.reserve(document)
+        fields = {"job": uuid.uuid4().hex, "seq": str(number)}
+        self.entries[str(number)] = fields | {"document": document.model_dump_json()}
         return fields["job"]
 
     async def setup(self) -> None:
@@ -72,7 +80,7 @@ class MemoryBroker:
 
     async def is_current(self, document: DocumentSource, seq: int) -> bool:
         latest, revision = self.latest[(document.tenant_id, document.doc_id)]
-        return latest <= seq or revision < document.revision
+        return (revision, latest) <= (document.revision, seq)
 
 
 class FakeIndexer:
@@ -122,6 +130,8 @@ class Env:
         return IngestConsumer(self.queue, self.indexer, name, **(defaults | options))
 
     async def outstanding(self) -> int:
+        if isinstance(self.queue, SqsIngestQueue):
+            return len(self.queue._sqs.queues[self.queue._queue_url])
         if isinstance(self.queue, MemoryBroker):
             return len(self.queue.entries)
         return int(await self.queue._redis.xlen(self.queue.stream))
@@ -139,7 +149,7 @@ def doc(content: str = "v1", revision: int = 0, doc_id: str = "d1") -> DocumentS
     )
 
 
-@pytest.fixture(params=["memory", pytest.param("redis", marks=pytest.mark.integration)])
+@pytest.fixture(params=["memory", "sqs", pytest.param("redis", marks=pytest.mark.integration)])
 async def env(request: pytest.FixtureRequest) -> AsyncIterator[Env]:
     if request.param == "memory":
         broker = MemoryBroker()
@@ -148,6 +158,14 @@ async def env(request: pytest.FixtureRequest) -> AsyncIterator[Env]:
             return broker.dead
 
         yield Env(broker, dead)
+        return
+    if request.param == "sqs":
+        world = request.getfixturevalue("sqs_world")(RETRY)
+
+        async def dead_messages() -> list[dict[str, str]]:
+            return world.dead  # type: ignore[no-any-return]
+
+        yield Env(world.queue, dead_messages)
         return
     redis = Redis.from_url(REDIS_URL, decode_responses=True)
     queue = RedisIngestQueue(redis, stream=f"test:{uuid.uuid4().hex}")
@@ -263,6 +281,36 @@ async def test_a_retry_never_overwrites_a_later_submission(env: Env, revision: i
     await consumer.step()
     assert env.indexer.served == {"d1": "new"} and await env.outstanding() == 0
     assert await env.dead() == []
+
+
+async def test_the_number_taken_at_acceptance_decides_not_the_order_of_sending(env: Env) -> None:
+    """A slow earlier upload must not beat a later one: its folder may be broader."""
+    earlier, later = await env.queue.reserve(doc("broad")), await env.queue.reserve(doc("narrow"))
+    await env.queue.submit(doc("narrow"), later)
+    await env.queue.submit(doc("broad"), earlier)
+    consumer = env.consumer()
+    while await consumer.step():
+        pass
+    assert env.indexer.served == {"d1": "narrow"} and await env.outstanding() == 0
+
+
+async def test_a_lower_revision_does_not_revive_a_replaced_one(env: Env) -> None:
+    for content, revision in (("old", 5), ("fix", 5), ("late", 3)):
+        await env.queue.submit(doc(content, revision))
+    consumer = env.consumer()
+    while await consumer.step():
+        pass
+    assert env.indexer.served == {"d1": "fix"} and await env.outstanding() == 0
+
+
+async def test_large_revisions_are_compared_exactly(env: Env) -> None:
+    top = 2**62
+    await env.queue.submit(doc("higher", top))
+    await env.queue.submit(doc("lower", top - 1))
+    consumer = env.consumer()
+    while await consumer.step():
+        pass
+    assert env.indexer.served == {"d1": "higher"}
 
 
 async def test_out_of_order_revisions(env: Env) -> None:

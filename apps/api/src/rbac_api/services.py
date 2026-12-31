@@ -8,6 +8,7 @@ from rbac_grounding.types import Answering
 from rbac_index.queue import IngestQueue
 from rbac_retrieval import RetrievalConfig, Retrieving
 
+from rbac_api.admin import AccessListing
 from rbac_api.documents import DocumentReading
 
 Probe = Callable[[], Awaitable[None]]
@@ -21,5 +22,6 @@ class Services:
     documents: DocumentReading
     acl: AclManaging
     queue: IngestQueue
+    access: AccessListing
     search_config: RetrievalConfig = field(default_factory=RetrievalConfig)
     probes: Mapping[str, Probe] = field(default_factory=dict)

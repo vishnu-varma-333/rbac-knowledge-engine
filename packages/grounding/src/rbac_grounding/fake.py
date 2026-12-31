@@ -41,6 +41,27 @@ def extractive(prompt: Prompt) -> Draft:
     return answered(claim(line[:600], (document.ref, line)))
 
 
+def first_prose_line(document: PromptDocument) -> str | None:
+    """The first quotable line that is not a heading, a table row or code."""
+    fenced = False
+    for line in (x.strip() for x in document.text.splitlines()):
+        if line.startswith("```"):
+            fenced = not fenced
+        elif not fenced and not line.startswith(("#", "|")):
+            line = line.removeprefix("- ")
+            if MIN_QUOTE_CHARS <= len(line) <= 400:
+                return line
+    return None
+
+
+def readable(prompt: Prompt) -> Draft:
+    """extractive, but quotes a sentence where it can: what a server with the fake model runs."""
+    for document in prompt.documents:
+        if line := first_prose_line(document):
+            return answered(claim(line, (document.ref, line)))
+    return extractive(prompt)
+
+
 def invents_citation(prompt: Prompt) -> Draft:
     return answered(claim("The policy is documented.", ("S99", "the policy is documented here")))
 

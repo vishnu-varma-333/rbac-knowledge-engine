@@ -21,6 +21,7 @@ _ENV = {
     "host": "RBAC_HOST",
     "port": "RBAC_PORT",
     "dev_test_principal": "RBAC_DEV_TEST_PRINCIPAL",
+    "dev_trace": "RBAC_DEV_TRACE",
     "rate_per_minute": "RBAC_RATE_PER_MINUTE",
     "rate_burst": "RBAC_RATE_BURST",
     "revocation_rate_per_minute": "RBAC_REVOCATION_RATE_PER_MINUTE",
@@ -42,6 +43,11 @@ _ENV = {
     "rerank": "RBAC_RERANK",
     "answer_model": "RBAC_ANSWER_MODEL",
     "acl_prefix": "KB_ACL_PREFIX",
+    "queue_backend": "KB_QUEUE_BACKEND",
+    "sqs_queue_url": "KB_SQS_QUEUE_URL",
+    "sqs_dead_letter_url": "KB_SQS_DLQ_URL",
+    "s3_bucket": "KB_S3_BUCKET",
+    "qdrant_api_key": "KB_QDRANT_API_KEY",
 }
 
 
@@ -60,6 +66,8 @@ class Settings(BaseModel):
     port: int = 8000
     dev_test_principal: bool = False
     """Accept X-Test-Principal. Only for a server bound to loopback."""
+    dev_trace: bool = False
+    """Serve POST /trace (the caller's own hits and stage times). Loopback only."""
     rate_per_minute: int = Field(default=60, ge=1)
     rate_burst: int = Field(default=10, ge=1)
     revocation_rate_per_minute: int = Field(default=600, ge=1)
@@ -80,15 +88,22 @@ class Settings(BaseModel):
     fga_model_id: str | None = None
     dsn: str = DEFAULT_DSN
     qdrant_url: str = DEFAULT_QDRANT
+    qdrant_api_key: SecretStr | None = None
     collection: str = DEFAULT_COLLECTION
     redis_url: str = DEFAULT_REDIS
     ingest_stream: str = DEFAULT_STREAM
     """The worker must read the same stream."""
     rerank: bool = True
     answer_model: Literal["openai", "fake"] = "openai"
-    """"fake" repeats a line of the top passage: for trying the server without paid calls."""
+    """"fake" repeats a line of a retrieved passage: for trying the server without paid calls."""
     acl_prefix: str = "acl"
     """Outbox table prefix; the drain worker must use the same one."""
+    queue_backend: Literal["redis", "sqs"] = "redis"
+    """The worker must use the same one."""
+    sqs_queue_url: str | None = None
+    sqs_dead_letter_url: str | None = None
+    s3_bucket: str | None = None
+    """Where SQS ingestion keeps document bodies."""
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -109,6 +124,14 @@ class Settings(BaseModel):
                 raise ValueError("RBAC_JWT_JWKS_URL must be https (http only on loopback)")
         if self.dev_test_principal and self.host not in LOOPBACK_HOSTS:
             raise ValueError("RBAC_DEV_TEST_PRINCIPAL needs a loopback RBAC_HOST")
+        if self.dev_trace and self.host not in LOOPBACK_HOSTS:
+            raise ValueError("RBAC_DEV_TRACE needs a loopback RBAC_HOST")
+        if self.queue_backend == "sqs" and not (
+            self.sqs_queue_url and self.sqs_dead_letter_url and self.s3_bucket
+        ):
+            raise ValueError(
+                "KB_QUEUE_BACKEND=sqs needs KB_SQS_QUEUE_URL, KB_SQS_DLQ_URL and KB_S3_BUCKET"
+            )
         return self
 
     @property

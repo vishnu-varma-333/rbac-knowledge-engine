@@ -276,11 +276,13 @@ async def test_documents_are_registered_then_queued_in_the_callers_tenant(
     assert accepted.status_code == 202
     assert accepted.json() == {"doc_id": "rfc-999", "job_id": "job-1", "state": "PENDING_INGEST"}
     assert [d.tenant_id for d in world.registered + world.submitted] == ["meridian-eng"] * 2
-    assert [name for name, _ in world.fail.calls][-3:] == [
+    assert [name for name, _ in world.fail.calls][-4:] == [
         "require_admin",
         "require_admin",
+        "reserve",
         "submit",
     ]
+    assert world.numbers == [1]  # the number taken at acceptance is the one queued
 
 
 async def test_size_limits(world: FakeWorld) -> None:

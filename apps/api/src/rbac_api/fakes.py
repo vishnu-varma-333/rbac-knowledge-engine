@@ -1,14 +1,16 @@
 """In-memory stand-ins for the services, for the API and MCP tests. Never used by a server."""
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 
 from rbac_acl.types import AclForbidden, AclOp, AclRecord, AclStatus, UploadRecord
 from rbac_authz import Principal, TupleKey
+from rbac_authz.client import ListResult
 from rbac_domain import DocumentSource, QueryOutcome
 from rbac_grounding.types import Citation, Claim, QueryResponse
 from rbac_retrieval import RetrievalConfig, RetrievalResult, RetrievalStats, RetrievedChunk
 
+from rbac_api.admin import AccessReader
 from rbac_api.documents import DocumentView, Section
 from rbac_api.services import Services
 
@@ -29,6 +31,30 @@ class Fail:
             raise self.error
 
 
+class FakeTuples:
+    """What the tuple store holds, for the access listing."""
+
+    def __init__(self, fail: Fail) -> None:
+        self.fail = fail
+        self.tuples: list[TupleKey] = []
+
+    async def list_objects(self, user: str, relation: str, object_type: str) -> ListResult:
+        self.fail.hit("list_objects", (user, relation, object_type))
+        return ListResult(
+            objects=tuple(
+                t.object
+                for t in self.tuples
+                if (t.user, t.relation) == (user, relation)
+                and t.object.startswith(f"{object_type}:")
+            ),
+            possibly_truncated=False,
+        )
+
+    async def read(self, obj: str, relation: str | None = None) -> list[TupleKey]:
+        self.fail.hit("read_tuples", (obj, relation))
+        return [t for t in self.tuples if t.object == obj and relation in (None, t.relation)]
+
+
 class FakeWorld:
     """sec-lead (and only sec-lead) of meridian-eng may see the one document."""
 
@@ -39,7 +65,9 @@ class FakeWorld:
         self.records: list[AclRecord] = []
         self.registered: list[DocumentSource] = []
         self.submitted: list[DocumentSource] = []
+        self.numbers: list[int | None] = []
         self.status = AclStatus.SYNCED
+        self.tuple_store = FakeTuples(self.fail)
 
     def may_see(self, principal: Principal) -> bool:
         return principal.ref == "user:meridian-eng/sec-lead"
@@ -148,14 +176,33 @@ class FakeWorld:
             if d.tenant_id == actor.tenant_id
         ][:limit]
 
-    async def register_document(self, actor: Principal, document: DocumentSource) -> None:
+    async def register_document(
+        self,
+        actor: Principal,
+        document: DocumentSource,
+        number: Callable[[], Awaitable[int]] | None = None,
+    ) -> int | None:
         await self.require_admin(actor)
         self.registered.append(document)
+        return await number() if number else None
 
-    async def submit(self, document: DocumentSource) -> str:
+    async def reserve(self, document: DocumentSource) -> int:
+        self.fail.hit("reserve", document.doc_id)
+        return len(self.submitted) + 1
+
+    async def submit(self, document: DocumentSource, number: int | None = None) -> str:
         self.fail.hit("submit", document.doc_id)
         self.submitted.append(document)
+        self.numbers.append(number)
         return "job-1"
 
     def services(self) -> Services:
-        return Services(answering=self, retrieval=self, documents=self, acl=self, queue=self)
+        access = AccessReader(self.tuple_store, self)
+        return Services(
+            answering=self,
+            retrieval=self,
+            documents=self,
+            acl=self,
+            queue=self,
+            access=access,
+        )

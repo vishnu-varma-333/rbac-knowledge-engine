@@ -1,9 +1,11 @@
 """Every scenario runs twice: in memory (unit) and on real Postgres + Qdrant (integration)."""
 
 import asyncio
+import io
+import time
 import uuid
 import warnings
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -11,6 +13,7 @@ from typing import Any
 
 import psycopg
 import pytest
+from botocore.exceptions import ClientError
 from psycopg import sql
 from qdrant_client import AsyncQdrantClient
 from rbac_domain import Chunk, DocumentSource, IngestState, Tier
@@ -23,7 +26,146 @@ from rbac_ingest import (
     PostgresRegistry,
     QdrantStore,
     Registry,
+    SqsIngestQueue,
 )
+
+QUEUE_URL = "https://sqs.test/000000000000/ingest"
+DEAD_URL = "https://sqs.test/000000000000/ingest-dead"
+BUCKET = "claims"
+
+
+def client_error(code: str, operation: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": "secret detail"}}, operation)
+
+
+class FakeSqs:
+    """The parts of SQS the adapter relies on: visibility timeouts, receive counts, receipts.
+
+    It uses its own visibility_s, since SQS's whole seconds would make the tests slow, and
+    records what was asked for.
+    """
+
+    def __init__(self, visibility_s: float) -> None:
+        self.visibility_s = visibility_s
+        self.queues: dict[str, list[dict[str, Any]]] = {QUEUE_URL: [], DEAD_URL: []}
+        self.requested: list[int] = []
+
+    def send_message(self, *, QueueUrl: str, MessageBody: str, **extra: Any) -> dict[str, str]:
+        entry = {"body": MessageBody, "hidden_until": 0.0, "receives": 0, "receipt": "", **extra}
+        self.queues[QueueUrl].append(entry)
+        return {"MessageId": str(len(self.queues[QueueUrl]))}
+
+    def receive_message(
+        self,
+        *,
+        QueueUrl: str,
+        VisibilityTimeout: int,
+        **_: Any,
+    ) -> dict[str, Any]:
+        self.requested.append(VisibilityTimeout)
+        now = time.monotonic()
+        for entry in self.queues[QueueUrl]:
+            if entry["hidden_until"] <= now:
+                entry["receives"] += 1
+                entry["receipt"] = uuid.uuid4().hex
+                entry["hidden_until"] = now + self.visibility_s
+                return {
+                    "Messages": [
+                        {
+                            "Body": entry["body"],
+                            "ReceiptHandle": entry["receipt"],
+                            "Attributes": {"ApproximateReceiveCount": str(entry["receives"])},
+                        }
+                    ]
+                }
+        time.sleep(0.01)
+        return {}
+
+    def change_message_visibility(
+        self,
+        *,
+        QueueUrl: str,
+        ReceiptHandle: str,
+        VisibilityTimeout: int,
+    ) -> None:
+        self.requested.append(VisibilityTimeout)
+        for entry in self.queues[QueueUrl]:
+            if entry["receipt"] == ReceiptHandle:
+                entry["hidden_until"] = time.monotonic() + self.visibility_s
+                return
+        raise client_error("ReceiptHandleIsInvalid", "ChangeMessageVisibility")
+
+    def delete_message(self, *, QueueUrl: str, ReceiptHandle: str) -> None:
+        # A stale receipt deletes nothing and is not an error, as on a standard queue.
+        queue = self.queues[QueueUrl]
+        queue[:] = [e for e in queue if e["receipt"] != ReceiptHandle]
+
+    def get_queue_attributes(self, **_: Any) -> dict[str, Any]:
+        return {"Attributes": {}}
+
+
+class FakeS3:
+    def __init__(self) -> None:
+        self.objects: dict[tuple[str, str], bytes] = {}
+
+    def put_object(self, *, Bucket: str, Key: str, Body: bytes) -> None:
+        self.objects[(Bucket, Key)] = Body
+
+    def get_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+        if (Bucket, Key) not in self.objects:
+            raise client_error("NoSuchKey", "GetObject")
+        return {"Body": io.BytesIO(self.objects[(Bucket, Key)])}
+
+
+class MemoryLedger:
+    def __init__(self) -> None:
+        self.seq = 0
+        self.newest: dict[tuple[str, str], tuple[int, int]] = {}
+
+    async def setup(self) -> None:
+        pass
+
+    async def register(self, tenant_id: str, doc_id: str, revision: int) -> int:
+        self.seq += 1
+        held = self.newest.get((tenant_id, doc_id))
+        if held is None or revision >= held[1]:
+            self.newest[(tenant_id, doc_id)] = (self.seq, revision)
+        return self.seq
+
+    async def latest(self, tenant_id: str, doc_id: str) -> tuple[int, int] | None:
+        return self.newest.get((tenant_id, doc_id))
+
+
+class SqsWorld:
+    def __init__(self, visibility_s: float) -> None:
+        self.sqs, self.s3, self.ledger = FakeSqs(visibility_s), FakeS3(), MemoryLedger()
+        self.queue = SqsIngestQueue(
+            self.sqs,
+            self.s3,
+            self.ledger,
+            queue_url=QUEUE_URL,
+            dead_letter_url=DEAD_URL,
+            bucket=BUCKET,
+            visibility_s=visibility_s,
+            wait_s=0,
+        )
+
+    @property
+    def messages(self) -> list[dict[str, Any]]:
+        return self.sqs.queues[QUEUE_URL]
+
+    @property
+    def dead(self) -> list[dict[str, str]]:
+        return [
+            {name: a["StringValue"] for name, a in e["MessageAttributes"].items()}
+            | {"body": e["body"]}
+            for e in self.sqs.queues[DEAD_URL]
+        ]
+
+
+@pytest.fixture
+def sqs_world() -> Callable[[float], SqsWorld]:
+    return SqsWorld
 
 
 class Crash(BaseException):

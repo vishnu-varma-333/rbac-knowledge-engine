@@ -22,6 +22,7 @@ from redis.exceptions import RedisError
 from starlette.exceptions import HTTPException
 
 from rbac_api import logs
+from rbac_api.admin import AccessOverview
 from rbac_api.auth import InvalidToken, JwtVerifier
 from rbac_api.config import LOOPBACK_HOSTS, Settings
 from rbac_api.documents import DocumentView
@@ -29,6 +30,7 @@ from rbac_api.errors import MESSAGES, ApiError, code_for
 from rbac_api.middleware import RequestMiddleware, error_body
 from rbac_api.ratelimit import RateLimiter
 from rbac_api.services import Probe, Services
+from rbac_api.trace import Trace, trace_of
 
 TEST_PRINCIPAL_HEADER = "x-test-principal"
 PROBE_TIMEOUT_S = 3.0
@@ -244,6 +246,22 @@ def create_app(
             uploads=tuple(await services.acl.uploads(caller, limit)),
         )
 
+    @app.get("/admin/access")
+    async def access(caller: Caller) -> AccessOverview:
+        async with asyncio.timeout(settings.request_timeout_s):
+            return await services.access.overview(caller)
+
+    if settings.dev_trace:
+
+        @app.post("/trace")
+        async def trace(body: QueryRequest, caller: Caller, request: Request) -> Trace:
+            if not _local_request(request):
+                raise ApiError("NOT_FOUND")
+            config = services.search_config
+            async with asyncio.timeout(settings.request_timeout_s):
+                result = await services.retrieval.retrieve(caller, body.question, config)
+            return trace_of(result, config.rerank)
+
     @app.post("/documents", status_code=202)
     async def add_document(
         body: DocumentRequest, caller: Caller, request: Request
@@ -254,8 +272,11 @@ def create_app(
         document = DocumentSource(tenant_id=caller.tenant_id, **body.model_dump())
         # Audits the upload and removes a previous folder. Access to the new folder is given
         # by the ingest worker, together with the version that belongs there.
-        await services.acl.register_document(caller, document)
-        job_id = await services.queue.submit(document)
+        # Numbered in the same step, so that folder changes and versions keep one order.
+        number = await services.acl.register_document(
+            caller, document, lambda: services.queue.reserve(document)
+        )
+        job_id = await services.queue.submit(document, number)
         logs.event(
             "document_queued",
             request_id=request.state.request_id,

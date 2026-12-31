@@ -2,7 +2,7 @@
 name = "rbac-ingest"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["rbac-domain", "rbac-parsing", "rbac-corpus", "rbac-index", "rbac-acl", "rbac-authz", "httpx>=0.28", "redis>=5.2", "qdrant-client>=1.15", "fastembed>=0.7", "psycopg[binary,pool]>=3.2"]
+dependencies = ["rbac-domain", "rbac-parsing", "rbac-corpus", "rbac-index", "rbac-acl", "rbac-authz", "boto3>=1.35", "httpx>=0.28", "redis>=5.2", "qdrant-client>=1.15", "fastembed>=0.7", "psycopg[binary,pool]>=3.2"]
 
 [build-system]
 requires = ["hatchling"]

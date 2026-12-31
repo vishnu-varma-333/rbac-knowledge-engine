@@ -1,0 +1,5 @@
+{
+  "app": "uv run --group cdk python app.py",
+  "versionReporting": false,
+  "notices": false
+}

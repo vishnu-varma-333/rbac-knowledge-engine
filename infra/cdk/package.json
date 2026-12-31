@@ -1,0 +1,8 @@
+{
+  "name": "rbac-knowledge-cdk-cli",
+  "private": true,
+  "description": "The CDK command line, pinned. The stack itself is Python.",
+  "devDependencies": {
+    "aws-cdk": "2.1153.0"
+  }
+}

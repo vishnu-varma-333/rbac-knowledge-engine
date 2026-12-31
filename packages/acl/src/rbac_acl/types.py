@@ -1,6 +1,6 @@
 """Permission changes, through a transactional outbox into OpenFGA."""
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
@@ -75,7 +75,13 @@ class AclManaging(Protocol):
     async def require_admin(self, actor: Principal) -> None:
         """Raises AclForbidden."""
 
-    async def register_document(self, actor: Principal, document: DocumentSource) -> None:
+    async def register_document(
+        self,
+        actor: Principal,
+        document: DocumentSource,
+        number: Callable[[], Awaitable[int]] | None = None,
+    ) -> int | None:
         """Called when an upload is accepted: record it, and remove any folder other than the
         new one. It never gives access; the ingest worker does that once the new version is
-        the one being served."""
+        the one being served. number is called under the document's lock, after that removal,
+        and its result returned."""
